@@ -1,8 +1,9 @@
 import type { TranscriptWordSpan } from "../../pipeline/shared/src/transcript"
 import type { ImagingRequestForm, TestRequest } from "../../pipeline/shared/src/test-requests"
+import type { NoteFormat, NoteLength, NoteStyle } from "../../pipeline/shared/src/note-format"
 import type { CodedEntry, CodedConcept } from "./terminology"
 
-export type { TranscriptWordSpan, TestRequest, ImagingRequestForm }
+export type { TranscriptWordSpan, TestRequest, ImagingRequestForm, NoteFormat, NoteLength, NoteStyle }
 export type { CodedEntry, CodedConcept }
 
 /**
@@ -173,6 +174,12 @@ export interface Encounter {
    * saved increments it. Every version is archived as its own note_v<N>.md.
    */
   note_version?: number
+  /**
+   * The format the generated note was asked for (Settings at the time).
+   * Absent on notes generated before the setting existed, which were all in
+   * the default format, and on notes the clinician wrote themselves.
+   */
+  note_format?: NoteFormat
   /** Archive state of the current note version's copy in the storage backend. */
   note_archive_status?: NoteArchiveStatus
   /**

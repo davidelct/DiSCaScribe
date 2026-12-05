@@ -232,6 +232,12 @@ export interface ArchiveNoteInput {
     approved?: boolean
     /** Provenance of this version: generated | manual | edited | approved. */
     source?: string
+    /**
+     * Layout and length the generated note was asked for (a Settings choice
+     * at the time). Absent for hand-written notes and for notes generated
+     * before the setting existed, which were paragraphs and concise.
+     */
+    preferences?: { style: string; length: string }
   }
   /** Used only to backfill transcript.txt if phase 1 did not write it. */
   transcriptText: string
@@ -332,6 +338,7 @@ export async function archiveNoteAndMetadata(input: ArchiveNoteInput): Promise<A
           version: input.note.version,
           approved: Boolean(input.note.approved),
           source: input.note.source ?? null,
+          preferences: input.note.preferences ?? null,
         }
       : null,
     files: {

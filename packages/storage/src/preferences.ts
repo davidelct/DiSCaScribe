@@ -4,7 +4,7 @@
  */
 
 import { writeAuditEntry } from "./audit-log"
-import type { EncounterMode } from "./types"
+import type { EncounterMode, NoteFormat } from "./types"
 
 export interface UserPreferences {
   preferredInputDeviceId?: string
@@ -35,6 +35,13 @@ export interface UserPreferences {
    * current template draws.
    */
   recallScale?: "numeric" | "verbal"
+  /**
+   * Layout (paragraphs or bullet points) and length (concise or
+   * comprehensive) of generated notes. Absent means the default format, the
+   * one the note prompt was evaluated in. Global like the capture settings,
+   * and each consultation records the format its note was generated in.
+   */
+  noteFormat?: NoteFormat
 }
 
 const PREFERENCES_KEY = "openscribe_preferences"

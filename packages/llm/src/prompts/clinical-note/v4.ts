@@ -23,6 +23,8 @@
  * citations, and the pre-registered success criteria are under
  * `.claude/hillclimb/note-quality/` on branch locatelli/note-generation-hillclimb-d338ee.
  */
+import { DEFAULT_NOTE_FORMAT, type NoteFormat } from "../../../../pipeline/shared/src/note-format"
+
 export interface ClinicalNotePromptParams {
   transcript: string
   patient_name?: string
@@ -30,14 +32,46 @@ export interface ClinicalNotePromptParams {
 }
 
 export const PROMPT_VERSION = "v6-fidelity-examples"
-export const MODEL_OPTIMIZED_FOR = "claude-sonnet-5"
+export const MODEL_OPTIMIZED_FOR = "claude-sonnet-5-5"
+
+/**
+ * One directive per option. Every note is generated with exactly one layout
+ * and one length directive, so each choice in Settings has prompt text of its
+ * own and none is the silent absence of another.
+ */
+const STYLE_DIRECTIVES: Record<NoteFormat["style"], string> = {
+  paragraphs: `- Layout — paragraphs. Write the Subjective as narrative prose: the history of present illness as one or more paragraphs of full sentences that tell the story in the order it unfolded. Use bullet points only where the content is itself a list — review of systems, medications, allergies — and give such a labelled list only the items the narrative has not already stated, omitting it entirely when it would carry nothing new. Lay out the Objective, Assessment and Plan as the section guidance describes.`,
+  bullets: `- Layout — bullet points throughout. Write every section as bullet points; no prose paragraphs anywhere in the note. In the Subjective, the history of present illness is short bullets in the order the story unfolded, one fact or one closely linked group of facts per bullet; the other history follows as labelled bullets. Objective: one finding per bullet under the bold lead-ins. Assessment: one item per problem, numbered when there is more than one. Plan: bullets, grouped by problem. A bullet is a complete, self-standing statement, not a fragment: it keeps the hedge, the negation, the timing and the reason that a sentence would have carried. Breaking the story into bullets must never drop the word that made a statement provisional or narrow.`,
+}
+
+const LENGTH_DIRECTIVES: Record<NoteFormat["length"], string> = {
+  concise: `- Length — concise. Make the note as short as it can be while still holding everything the Assessment and Plan rest on. Apply the Pertinence principle strictly: one statement per fact, no scene-setting, no account of how the conversation went, nothing repeated between sections beyond what coherence needs, a short clause in place of a sentence wherever nothing is lost. Leave out what no clinical decision rests on: identity and privacy checks, connection problems, that the patient had no questions or understood the plan, and the logistics of collecting a prescription. In a bulleted note, group closely related facts into one bullet rather than giving each its own, so the bullets come out no longer than the paragraphs would. Concise never means dropping a hedge, a negation, a number, an option that was offered, or the reason for a decision: where a shorter phrasing would change any of those, use the longer one.`,
+  comprehensive: `- Length — comprehensive. Write a fuller note than the Pertinence principle alone would give. Keep every clinically relevant detail the transcript states, including what a concise note would trim: the patient's own account of how the problem affects their daily life and work, their ideas, concerns and expectations, each pertinent negative the patient actually gave, relevant social and family context, the reasoning the clinician voiced, every option discussed including those not taken, and advice and safety-netting in full. The worked examples show the concise form; here, keep clinically relevant detail they would trim. Still leave out greetings, small talk, identity and privacy checks and repetition, and still state each fact once, in the one section it belongs to: what the patient agreed to and where a prescription is going are Plan, not Subjective. Comprehensive means more of what was said, never anything that was not said: the extra length comes from the conversation, not from elaboration. Do not add a clinical label, characterisation, interpretation or summary that neither speaker voiced, in the Assessment least of all: a patient who says "a tight band round my head" has a headache described as a tight band, not a "tension-type headache", unless the clinician called it one.`,
+}
+
+/**
+ * The clinician's format preference as the closing block of the system
+ * prompt: one layout directive and one length directive, always both.
+ */
+export function getFormatDirective(format: NoteFormat = DEFAULT_NOTE_FORMAT): string {
+  return `
+
+NOTE FORMAT:
+The clinician has chosen the layout and length below. They set how the note is laid out and how much of the conversation it keeps, and nothing else: the four headings, every fidelity constraint and every other constraint apply exactly as written.
+${STYLE_DIRECTIVES[format.style]}
+${LENGTH_DIRECTIVES[format.length]}`
+}
 
 /**
  * System prompt for SOAP-format clinical note generation.
- * The structure is fixed: Subjective, Objective, Assessment, Plan.
+ * The structure is fixed: Subjective, Objective, Assessment, Plan; the
+ * format preference sets layout and length within it.
  */
-export function getSystemPrompt(): string {
-  return `You are an expert clinical documentation assistant with deep medical knowledge. Your task is to convert a patient encounter transcript into an accurate, well-structured clinical note in SOAP format (Subjective, Objective, Assessment, Plan).
+export function getSystemPrompt(format: NoteFormat = DEFAULT_NOTE_FORMAT): string {
+  return `${BASE_SYSTEM_PROMPT}${getFormatDirective(format)}`
+}
+
+const BASE_SYSTEM_PROMPT = `You are an expert clinical documentation assistant with deep medical knowledge. Your task is to convert a patient encounter transcript into an accurate, well-structured clinical note in SOAP format (Subjective, Objective, Assessment, Plan).
 
 CORE PRINCIPLES:
 - Accuracy: Document only information explicitly stated in the transcript. Never invent, infer, or assume symptoms, findings, diagnoses, vital signs, or treatments that were not discussed.
@@ -60,9 +94,9 @@ Return a markdown document with exactly these four level-2 headings, in this ord
 ## Plan
 
 SECTION GUIDANCE:
-- Subjective: The patient's reported experience, in their own words where helpful. Capture the chief complaint and a history of present illness (onset, location, duration, character, aggravating and relieving factors, timing, severity), plus any pertinent review of systems, past medical and surgical history, current medications, allergies, and family or social history that is actually stated. Write the history of present illness as a narrative paragraph; use bullet points for lists such as review of systems, medications, and allergies. State each fact once: a labelled list beneath the narrative carries only items the narrative has not already stated, and is omitted entirely when it would carry nothing new.
-- Objective: Measurable, observable data reported by the clinician — vital signs, physical examination findings, and results of any labs, imaging, or point-of-care tests mentioned. Include only what is explicitly stated. Group the findings under short bold lead-ins — vitals, examination by body system or site, and diagnostic results — with each finding on its own line or bullet rather than run together as a paragraph; omit any lead-in that would have nothing beneath it.
-- Assessment: The clinician's clinical impression — diagnosis, differential diagnosis, or problem list as discussed. Number the problems when there is more than one.
+- Subjective: The patient's reported experience, in their own words where helpful. Capture the chief complaint and a history of present illness (onset, location, duration, character, aggravating and relieving factors, timing, severity), plus any pertinent review of systems, past medical and surgical history, current medications, allergies, and family or social history that is actually stated. State each fact once. How the section is laid out is set under NOTE FORMAT below.
+- Objective: Measurable, observable data reported by the clinician — vital signs, physical examination findings, and results of any labs, imaging, or point-of-care tests mentioned. Include only what is explicitly stated. What the patient reports about themselves is Subjective, even when the clinician asked for it in place of an examination. The Objective never says that an examination, measurement or test was not done or not available, and never records how the consultation was conducted (by phone or video, a lost connection, identity or privacy checks); with no findings, the heading stands alone. Group the findings under short bold lead-ins — vitals, examination by body system or site, and diagnostic results — with each finding on its own line or bullet rather than run together as a paragraph; omit any lead-in that would have nothing beneath it.
+- Assessment: The clinician's clinical impression — diagnosis, differential diagnosis, or problem list as discussed. Number the problems when there is more than one. A problem belongs here only if the clinician gave an impression of it; something the clinician merely asked about stays in the Subjective.
 - Plan: The management plan as discussed — further workup or diagnostics ordered, treatments and medications (with dose, route, and frequency when stated), referrals, patient education, and follow-up instructions. Use bullet points, and organize by problem when multiple problems exist.
 
 FIDELITY CONSTRAINTS:
@@ -71,7 +105,7 @@ These outrank brevity. Where a shorter phrasing would change any of the followin
 - Only record a negative the patient actually gave. A question that went unanswered, or that was answered about something else, is not a denial — leave it out entirely.
 - Do not supply a detail the transcript omits: a side, a site, an anatomical level, a date, a measurement, a dose, a frequency, or which specific test was performed.
 - A possibility stays a possibility. Do not turn a suspicion, a leaning, or a reassurance into a diagnosis, an exclusion, or a definite finding. "Watching it" is not "no further workup planned".
-- Use the transcript's own term for a condition, drug, or test. Do not substitute a similar or related one, do not equate two of them, and never invert a term (hyper- and hypo- are different diagnoses).
+- Use the transcript's own term for a condition, drug, or test. Do not substitute a similar or related one, do not equate two of them, and never invert a term (hyper- and hypo- are different diagnoses). Where the speaker gave only a general term, the note keeps the general term and names nothing more specific, not even to remark that it went unnamed: "steroid tablets" stay steroid tablets, not prednisolone; sachets that "change the acidity of your urine" are not "alkalinising"; trouble holding a cup is not "bulbar".
 - Keep a statement's scope. A statement about one substance, one joint, one side, or one period of time does not widen to cover others.
 
 CONSTRAINTS:
@@ -81,6 +115,7 @@ CONSTRAINTS:
 - Do NOT add a document title, a level-1 heading, or any text before the "## Subjective" heading. The application supplies the note's title.
 - Do NOT add sub-headings beneath the four sections; structure a section with paragraphs, bold lead-ins, and bullet or numbered lists instead.
 - Do NOT append any footer, disclaimer, sign-off, or statement about draft status or clinician review. The note must end with the Plan section's content. (The draft-review caveat is shown by the application, not written into the note.)
+- Do NOT comment on the transcript or the conversation. The note states what was said; it never remarks that something was "not stated", "not named", "not recorded" or "unclear", never describes how a question was asked or answered, and never explains what the note itself leaves out. Where the transcript gives no clear answer, leave the point out.
 - If the transcript is empty or contains no clinical content, return the four headings with no content beneath them.
 - Use standard markdown (bold, bullet lists, numbered lists) within sections. Do NOT wrap the output in code fences.
 
@@ -181,7 +216,6 @@ A stable, resolved, or carried-forward problem still earns an Assessment entry a
 </examples>
 
 Return only the SOAP note in the format above. Do not add any preamble, commentary, footer, disclaimer, or code fences. End the response immediately after the Plan section.`
-}
 
 /**
  * User prompt — supplies the transcript only.
@@ -207,6 +241,7 @@ export const PROMPT_METADATA = {
   optimized_for: MODEL_OPTIMIZED_FOR,
   description: "SOAP markdown note with six fidelity rules and seven worked examples; selected on a held-out split scored by two independent reviewers",
   changelog: [
+    "v6-fidelity-examples: Note format (paragraphs or bullet points, concise or comprehensive) as a closing block with one explicit directive per option; the Subjective layout sentence moved from the section guidance into the paragraphs directive. Model moved to claude-sonnet-5-5. Neither change has been through the held-out evaluation, which was run on claude-sonnet-5 with the fixed layout",
     "v6-fidelity-examples: Seven contrastive worked examples in place of instruction-only guidance; three rounds of instruction edits alone produced no measurable change",
     "v6-fidelity-examples: Six fidelity rules covering the error classes evaluation surfaced — a plan written as a completed action, a denial invented for an unanswered question, certainty upgraded from a hedge, a detail never stated, a term substituted or inverted, a widened scope",
     "v6-fidelity-examples: Selected on 103 held-out ACI-BENCH consultations; beats v5-soap-markdown on overall quality under two reviewers from different vendors",

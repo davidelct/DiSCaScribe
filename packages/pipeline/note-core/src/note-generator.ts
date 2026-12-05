@@ -6,17 +6,21 @@ import {
   stripDocumentTitle,
   createEmptyMarkdownNote
 } from "./clinical-models/markdown-note"
+import { DEFAULT_NOTE_FORMAT, type NoteFormat } from "../../shared/src/note-format"
 import { debugLog, debugLogPHI, debugError, debugWarn } from "../../../storage/src/index"
 
 export interface ClinicalNoteRequest {
   transcript: string
   patient_name: string
   visit_reason: string
+  /** Layout and length preference; absent means the default format. */
+  format?: NoteFormat
   apiKey?: string
 }
 
 export async function createClinicalNoteText(params: ClinicalNoteRequest): Promise<string> {
   const { transcript, patient_name, visit_reason, apiKey } = params
+  const format = params.format ?? DEFAULT_NOTE_FORMAT
 
   debugLog("=".repeat(80))
   debugLog("GENERATING CLINICAL NOTE (MARKDOWN)")
@@ -43,7 +47,7 @@ export async function createClinicalNoteText(params: ClinicalNoteRequest): Promi
   debugLog("-".repeat(80))
 
   // Use versioned SOAP prompt
-  const systemPrompt = prompts.clinicalNote.currentVersion.getSystemPrompt()
+  const systemPrompt = prompts.clinicalNote.currentVersion.getSystemPrompt(format)
   const userPrompt = prompts.clinicalNote.currentVersion.getUserPrompt({
     transcript,
     patient_name,
@@ -53,6 +57,7 @@ export async function createClinicalNoteText(params: ClinicalNoteRequest): Promi
   try {
     debugLog("🤖 Calling LLM to generate markdown clinical note...")
     debugLog(`📌 Using prompt version: ${prompts.clinicalNote.currentVersion.PROMPT_VERSION}`)
+    debugLog(`🧾 Note format: ${format.style}, ${format.length}`)
     debugLog(`🤖 Model: ${prompts.clinicalNote.currentVersion.MODEL_OPTIMIZED_FOR}`)
     
     const text = await runLLMRequest({

@@ -43,6 +43,25 @@ function validateAnthropicHttps(client: Anthropic): void {
   }
 }
 
+/**
+ * Thinking and output budget, which differ by model generation.
+ *
+ * Sonnet 5.5 rejects `thinking: {type: "disabled"}` (400). It runs adaptive
+ * thinking at low effort instead: at that level it keeps thinking short and
+ * skips it on simple requests, which suits writing a note from a transcript.
+ * Thinking tokens count toward max_tokens even though their text is not
+ * returned, so the budget leaves room for both.
+ *
+ * Earlier models (the Haiku 4.5 recall-exchange call) keep thinking off and
+ * the smaller budget they have always had.
+ */
+function thinkingParams(model: string): Pick<Anthropic.MessageCreateParamsNonStreaming, "max_tokens" | "thinking" | "output_config"> {
+  if (model.startsWith("claude-sonnet-5-5")) {
+    return { max_tokens: 16000, thinking: { type: "adaptive" }, output_config: { effort: "low" } }
+  }
+  return { max_tokens: 4096, thinking: { type: "disabled" } }
+}
+
 export async function runLLMRequest({ system, prompt, model, apiKey, jsonSchema }: LLMRequest): Promise<string> {
   const anthropicApiKey = (apiKey || process.env.ANTHROPIC_API_KEY || "").trim()
 
@@ -60,7 +79,7 @@ export async function runLLMRequest({ system, prompt, model, apiKey, jsonSchema 
     )
   }
 
-  const defaultModel = "claude-sonnet-5"
+  const defaultModel = "claude-sonnet-5-5"
   const resolvedModel = model ?? defaultModel
 
   const client = new Anthropic({
@@ -71,15 +90,9 @@ export async function runLLMRequest({ system, prompt, model, apiKey, jsonSchema 
   validateAnthropicHttps(client)
 
   // Build request parameters
-  const requestParams: Anthropic.MessageCreateParams = {
+  const requestParams: Anthropic.MessageCreateParamsNonStreaming = {
     model: resolvedModel,
-    max_tokens: 4096,
-    // Sonnet 5 turns adaptive thinking ON when `thinking` is omitted (Sonnet 4.6
-    // defaulted to off). Thinking tokens share the max_tokens budget, so leaving
-    // it on could truncate the note. Keep it disabled to preserve the prior
-    // behaviour — flip to {type: "adaptive"} (and raise max_tokens) to trade
-    // latency/cost for a potential note-quality gain.
-    thinking: { type: "disabled" },
+    ...thinkingParams(resolvedModel),
     system: system,
     messages: [
       {
@@ -92,6 +105,7 @@ export async function runLLMRequest({ system, prompt, model, apiKey, jsonSchema 
   // Structured outputs: constrain the response to the caller's JSON schema.
   if (jsonSchema) {
     requestParams.output_config = {
+      ...requestParams.output_config,
       format: {
         type: "json_schema",
         schema: jsonSchema.schema,
@@ -114,7 +128,16 @@ export async function runLLMRequest({ system, prompt, model, apiKey, jsonSchema 
     if (timer) clearTimeout(timer)
   }
 
-  // Extract text content from response
+  // A safety classifier can decline a request: HTTP 200 with no usable content.
+  if (message.stop_reason === "refusal") {
+    throw new Error(`The model declined this request (${message.stop_details?.category ?? "no category given"})`)
+  }
+  if (message.stop_reason === "max_tokens") {
+    throw new Error("The model ran out of output budget before finishing")
+  }
+
+  // Extract text content from response. With thinking on, the first block can
+  // be a thinking block, so find the text by type rather than position.
   const textContent = message.content.find((block) => block.type === "text")
   if (!textContent || textContent.type !== "text") {
     throw new Error("No text content in Anthropic response")

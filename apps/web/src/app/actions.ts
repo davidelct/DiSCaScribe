@@ -4,6 +4,7 @@ import { cookies } from "next/headers"
 import type { ClinicalNoteRequest } from "@note-core"
 import { analyseTranscriptForRecall, createClinicalNoteText } from "@note-core"
 import type { RecallAnalysis } from "@storage/types"
+import { parseNoteFormat } from "@pipeline-errors"
 import { getAnthropicApiKey } from "@storage/server-api-keys"
 import { writeAuditEntry } from "@storage/audit-log"
 import { AUTH_COOKIE, sessionRole } from "@/lib/auth"
@@ -39,10 +40,14 @@ export async function generateClinicalNote(
       success: true,
       metadata: {
         transcript_length: params.transcript?.length || 0,
+        note_style: parseNoteFormat(params.format).style,
+        note_length: parseNoteFormat(params.format).length,
       },
     })
 
-    const result = await createClinicalNoteText({ ...params, apiKey })
+    // The format arrives from the browser's settings: read it as untrusted input.
+    const format = parseNoteFormat(params.format)
+    const result = await createClinicalNoteText({ ...params, format, apiKey })
 
     // Audit log: note generated successfully
     await writeAuditEntry({

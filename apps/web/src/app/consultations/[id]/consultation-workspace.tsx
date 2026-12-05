@@ -24,12 +24,14 @@ import {
   createPipelineError,
   toFinalUploadWorkflowError,
   toPipelineError,
+  parseNoteFormat,
   type PipelineError,
 } from "@pipeline-errors"
 import type {
   Encounter,
   EncounterMode,
   MicrophoneProcessing,
+  NoteFormat,
   TestRequest,
   ImagingRequestForm,
   TranscriptWordSpan,
@@ -108,6 +110,8 @@ interface ArchivePayload {
   note_approved?: boolean
   /** Provenance of this note version: generated | manual | edited | approved. */
   note_source?: string
+  /** The format a generated note was asked for; absent for notes written by hand. */
+  note_format?: NoteFormat
   transcript: string
   /** Keyterm vocabulary applied to this consultation, newline-separated. */
   keyterms: string
@@ -464,7 +468,15 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
   // an archival outage or missing config never fails the encounter — it only
   // updates the archive statuses.
   const archiveEncounter = useCallback(
-    (transcript: string, note?: string, noteVersion?: number, noteApproved?: boolean, noteSource?: string) => {
+    (
+      transcript: string,
+      note?: string,
+      noteVersion?: number,
+      noteApproved?: boolean,
+      noteSource?: string,
+      // Passed when the note was generated a moment ago and the encounter may not carry it yet.
+      noteFormat?: NoteFormat,
+    ) => {
       void (async () => {
         const enc = encountersRef.current.find((e: Encounter) => e.id === encounterId)
         if (!enc?.session_id) return
@@ -490,6 +502,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
             note_version: note !== undefined ? (noteVersion ?? 0) : undefined,
             note_approved: note !== undefined ? Boolean(noteApproved) : undefined,
             note_source: note !== undefined ? noteSource : undefined,
+            note_format: note !== undefined ? (noteFormat ?? enc.note_format) : undefined,
             transcript,
             keyterms: formatKeyterms(resolveKeyterms(getPreferences().keytermsOverride)),
           })
@@ -574,11 +587,13 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         // BYOK sessions supply their own Anthropic key; the server refuses to
         // use its env key for them.
         const byokKeys = await loadByokApiKeys()
+        const format = parseNoteFormat(getPreferences().noteFormat)
         const note = await generateClinicalNote(
           {
             transcript,
             patient_name: patientName,
             visit_reason: visitReason,
+            format,
           },
           { anthropicApiKey: byokKeys.anthropicApiKey },
         )
@@ -586,6 +601,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         const versionUpdates = current ? appendNoteVersion(current, "generated", note) : { note_text: note }
         await updateEncounterRef.current(encounterId, {
           ...versionUpdates,
+          note_format: format,
           status: "completed",
         })
         await refreshRef.current()
@@ -593,7 +609,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         setWorkflowError(null)
         debugLog("✅ Clinical note saved to encounter")
         setLive(null)
-        archiveEncounter(transcript, note, versionUpdates.note_version ?? 0, false, "generated")
+        archiveEncounter(transcript, note, versionUpdates.note_version ?? 0, false, "generated", format)
       } catch (err) {
         debugError("❌ Note generation failed:", err)
         setWorkflowError(

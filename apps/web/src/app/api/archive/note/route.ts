@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server"
 import { parseKeyterms, resolveTranscriptionProvider } from "@transcription"
 import { writeAuditEntry } from "@storage/audit-log"
+import { parseNoteFormat } from "@pipeline-errors"
 import { archiveNoteAndMetadata, getArchivalConfig } from "@/lib/archival"
 import { requestSessionRole } from "@/lib/request-keys"
 
@@ -8,7 +9,7 @@ export const runtime = "nodejs"
 
 // The note generator's default model. Mirrored here only to record provenance
 // in metadata.json; override with ANTHROPIC_MODEL if the note model changes.
-const NOTE_MODEL = process.env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-5"
+const NOTE_MODEL = process.env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-5-5"
 
 interface EncounterPayload {
   id: string
@@ -56,6 +57,8 @@ export async function POST(req: NextRequest) {
       note_version?: unknown
       note_approved?: unknown
       note_source?: unknown
+      /** { style, length } a generated note was asked for. */
+      note_format?: unknown
       transcript?: unknown
       /** Keyterm vocabulary applied to this consultation, newline-separated. */
       keyterms?: unknown
@@ -142,6 +145,7 @@ export async function POST(req: NextRequest) {
               version: noteVersion,
               approved: body.note_approved === true,
               source: typeof body.note_source === "string" ? body.note_source : undefined,
+              preferences: body.note_format ? parseNoteFormat(body.note_format) : undefined,
             }
           : undefined,
       transcriptText,

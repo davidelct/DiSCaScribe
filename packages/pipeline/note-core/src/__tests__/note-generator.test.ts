@@ -165,3 +165,28 @@ test("createClinicalNoteText uses versioned prompts", async () => {
   assert.equal(typeof prompts.clinicalNote.currentVersion.getUserPrompt, "function")
   assert.ok(prompts.clinicalNote.currentVersion.PROMPT_VERSION, "Should have version")
 })
+
+test("every note format carries one explicit layout directive and one length directive", async () => {
+  const { prompts } = await import("../../../../llm/src/index.js")
+  const { getSystemPrompt } = prompts.clinicalNote.currentVersion
+  const layout = { paragraphs: "Layout — paragraphs", bullets: "Layout — bullet points throughout" } as const
+  const length = { concise: "Length — concise", comprehensive: "Length — comprehensive" } as const
+
+  for (const style of ["paragraphs", "bullets"] as const) {
+    for (const len of ["concise", "comprehensive"] as const) {
+      const prompt = getSystemPrompt({ style, length: len })
+      assert.ok(prompt.includes("NOTE FORMAT:"))
+      assert.ok(prompt.includes("every fidelity constraint"))
+      for (const [key, text] of Object.entries(layout)) assert.equal(prompt.includes(text), key === style, `${style}/${len}: ${text}`)
+      for (const [key, text] of Object.entries(length)) assert.equal(prompt.includes(text), key === len, `${style}/${len}: ${text}`)
+    }
+  }
+})
+
+test("the default note format is paragraphs and concise, stated explicitly", async () => {
+  const { prompts } = await import("../../../../llm/src/index.js")
+  const { getSystemPrompt } = prompts.clinicalNote.currentVersion
+  assert.equal(getSystemPrompt(), getSystemPrompt({ style: "paragraphs", length: "concise" }))
+  assert.ok(getSystemPrompt().includes("Layout — paragraphs"))
+  assert.ok(getSystemPrompt().includes("Length — concise"))
+})

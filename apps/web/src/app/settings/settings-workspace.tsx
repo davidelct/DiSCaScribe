@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * The settings page: microphone and device plumbing, capture mode,
- * vocabulary, BYOK keys and audit logs. The controls themselves are the ui
+ * The settings page: microphone and device plumbing, capture mode, note
+ * format, vocabulary, BYOK keys and audit logs. The controls themselves are the ui
  * package's SettingsPanel; this page owns the preferences and the
  * microphone state they read and write.
  */
@@ -11,7 +11,8 @@ import { useCallback, useEffect, useState } from "react"
 import { ErrorBoundary, SettingsPanel, useHttpsWarning } from "@ui"
 import { warmupMicrophonePermission } from "@audio"
 import { getPreferences, setPreferences, debugWarn } from "@storage"
-import type { EncounterMode, MicrophoneProcessing } from "@storage/types"
+import { DEFAULT_NOTE_FORMAT, parseNoteFormat } from "@pipeline-errors"
+import type { EncounterMode, MicrophoneProcessing, NoteFormat } from "@storage/types"
 import { TopBar } from "../top-bar"
 
 function SettingsContent() {
@@ -20,6 +21,7 @@ function SettingsContent() {
   const [preferredInputDeviceId, setPreferredInputDeviceId] = useState("")
   const [microphoneProcessing, setMicrophoneProcessing] = useState<MicrophoneProcessing>("browser")
   const [defaultMode, setDefaultMode] = useState<EncounterMode>("scribed")
+  const [noteFormat, setNoteFormat] = useState<NoteFormat>(DEFAULT_NOTE_FORMAT)
   // undefined = the committed default vocabulary is in use.
   const [keytermsOverride, setKeytermsOverride] = useState<string[] | undefined>(undefined)
   const [micPermissionStatus, setMicPermissionStatus] = useState("unknown")
@@ -31,6 +33,7 @@ function SettingsContent() {
     setPreferredInputDeviceId(prefs.preferredInputDeviceId || "")
     setMicrophoneProcessing(prefs.rawMicrophone ? "raw" : "browser")
     setDefaultMode(prefs.encounterMode || "scribed")
+    setNoteFormat(parseNoteFormat(prefs.noteFormat))
     setKeytermsOverride(prefs.keytermsOverride)
   }, [])
 
@@ -93,6 +96,11 @@ function SettingsContent() {
     void setPreferences({ encounterMode: value })
   }, [])
 
+  const handleNoteFormatChange = useCallback((value: NoteFormat) => {
+    setNoteFormat(value)
+    void setPreferences({ noteFormat: value })
+  }, [])
+
   const handleKeytermsOverrideChange = useCallback((terms: string[] | undefined) => {
     setKeytermsOverride(terms)
     // undefined clears the stored key, so the committed default applies again.
@@ -116,6 +124,8 @@ function SettingsContent() {
           onMicrophoneProcessingChange={handleMicrophoneProcessingChange}
           encounterMode={defaultMode}
           onEncounterModeChange={handleDefaultModeChange}
+          noteFormat={noteFormat}
+          onNoteFormatChange={handleNoteFormatChange}
           keytermsOverride={keytermsOverride}
           onKeytermsOverrideChange={handleKeytermsOverrideChange}
           micPermissionStatus={micPermissionStatus}

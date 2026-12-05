@@ -9,7 +9,8 @@ import { getAuditRetentionDays, setAuditRetentionDays, purgeAllAuditLogs } from 
 import { loadByokApiKeys, saveByokApiKeys } from "@storage/api-keys-client"
 import { recoverConsultationsFromArchive } from "@storage/shared-store"
 import { mutate as mutateSWR } from "swr"
-import type { EncounterMode, MicrophoneProcessing } from "@storage/types"
+import type { EncounterMode, MicrophoneProcessing, NoteFormat } from "@storage/types"
+import { cn } from "@ui/lib/utils"
 import { AuditLogViewer } from "./audit-log-viewer"
 import { KeytermEditor } from "./keyterm-editor"
 
@@ -28,6 +29,9 @@ export interface SettingsPanelProps {
   onMicrophoneProcessingChange: (value: MicrophoneProcessing) => void
   encounterMode: EncounterMode
   onEncounterModeChange: (value: EncounterMode) => void
+  /** Layout and length of generated notes. */
+  noteFormat: NoteFormat
+  onNoteFormatChange: (value: NoteFormat) => void
   /** Keyterm override; absent means the committed default list is in use. */
   keytermsOverride?: string[]
   onKeytermsOverrideChange: (terms: string[] | undefined) => void
@@ -47,6 +51,43 @@ function CardHeading({ title, children }: { title: string; children: React.React
     <div className="space-y-1">
       <h2 className="text-sm font-semibold text-foreground">{title}</h2>
       <p className="text-sm text-muted-foreground">{children}</p>
+    </div>
+  )
+}
+
+/** A two-way choice shown as a segmented control, with a line saying what the selected option does. */
+function FormatChoice<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string
+  value: T
+  options: Array<{ value: T; label: string; description: string }>
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="space-y-2">
+      <span className="text-sm font-medium text-foreground">{label}</span>
+      <div className="flex h-9 w-fit items-center gap-0.5 rounded-md bg-muted p-0.5" role="radiogroup" aria-label={label}>
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={value === option.value}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              "h-8 rounded-sm px-3 text-sm font-medium transition-colors",
+              value === option.value ? "bg-card text-foreground shadow-soft" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">{options.find((option) => option.value === value)?.description}</p>
     </div>
   )
 }
@@ -115,6 +156,8 @@ export function SettingsPanel({
   onMicrophoneProcessingChange,
   encounterMode,
   onEncounterModeChange,
+  noteFormat,
+  onNoteFormatChange,
   keytermsOverride,
   onKeytermsOverrideChange,
   micPermissionStatus,
@@ -180,7 +223,7 @@ export function SettingsPanel({
       <div className="mb-6 flex items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-medium tracking-tight text-foreground">Settings</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Microphone, capture mode, vocabulary, keys and audit logs for this device, and the shared consultations.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Microphone, capture mode, note format, vocabulary, keys and audit logs for this device, and the shared consultations.</p>
         </div>
         <div className="flex items-center gap-3">
           {saveMessage && (
@@ -279,6 +322,49 @@ export function SettingsPanel({
               Applies to new consultations straight away. In recording-only mode the interface turns green.
             </p>
           </div>
+        </section>
+
+        {/* Note format */}
+        <section className={CARD}>
+          <CardHeading title="Note format">
+            How generated notes are laid out and how much they keep. Applies to notes generated from now on; existing
+            notes are left as they are, and each consultation records the format its note was written in.
+          </CardHeading>
+          <FormatChoice
+            label="Style"
+            value={noteFormat.style}
+            onChange={(style) => onNoteFormatChange({ ...noteFormat, style })}
+            options={[
+              {
+                value: "paragraphs",
+                label: "Paragraphs",
+                description: "The history reads as a narrative paragraph, with lists for medications, findings and the plan.",
+              },
+              {
+                value: "bullets",
+                label: "Bullet points",
+                description: "Every section is written as bullet points, the history included.",
+              },
+            ]}
+          />
+          <FormatChoice
+            label="Length"
+            value={noteFormat.length}
+            onChange={(length) => onNoteFormatChange({ ...noteFormat, length })}
+            options={[
+              {
+                value: "concise",
+                label: "Concise",
+                description: "Keeps what the assessment and plan rest on and trims the rest.",
+              },
+              {
+                value: "comprehensive",
+                label: "Comprehensive",
+                description:
+                  "Keeps every clinically relevant detail that was said: context, concerns, options discussed, advice in full.",
+              },
+            ]}
+          />
         </section>
 
         {/* Vocabulary */}
