@@ -156,16 +156,6 @@ function dateOf(appointment: Pick<Appointment, "start">): Date {
   return new Date(year, month - 1, day)
 }
 
-/** Whether two appointments ever fall on the same day, counting repeats. */
-function shareADay(a: Pick<Appointment, "start" | "repeat">, b: Pick<Appointment, "start" | "repeat">): boolean {
-  const dayA = appointmentDay(a)
-  const dayB = appointmentDay(b)
-  if (dayA === dayB) return true
-  if (dateOf(a).getDay() !== dateOf(b).getDay()) return false
-  // Same weekday, different dates: they meet only if the earlier one repeats.
-  return dayA < dayB ? a.repeat === "weekly" : b.repeat === "weekly"
-}
-
 /**
  * The appointments that take place in the week starting `weekStart` (a
  * Monday): one-off appointments dated in it, and each weekly appointment
@@ -185,21 +175,6 @@ export function occurrencesInWeek(appointments: Appointment[], weekStart: Date):
     }
   }
   return sortAppointments(occurrences)
-}
-
-/** Other appointments whose time overlaps the given slot on a day they share, repeats included. */
-export function overlappingAppointments(
-  appointments: Appointment[],
-  slot: Pick<Appointment, "start" | "duration_minutes" | "repeat">,
-): Appointment[] {
-  if (!isRealStart(slot.start)) return []
-  const from = appointmentStartMinutes(slot)
-  const to = from + slot.duration_minutes
-  return appointments.filter((other) => {
-    if (!shareADay(other, slot)) return false
-    const otherFrom = appointmentStartMinutes(other)
-    return otherFrom < to && from < otherFrom + other.duration_minutes
-  })
 }
 
 /** Monday of the week `date` falls in, at midnight. */

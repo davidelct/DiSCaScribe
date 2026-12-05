@@ -33,7 +33,6 @@ import {
   dayKey,
   loadSchedule,
   occurrencesInWeek,
-  overlappingAppointments,
   startOfWeek,
   type Appointment,
   type AppointmentInput,
@@ -143,14 +142,12 @@ function DialogHeading({ title, subtitle, onClose }: { title: string; subtitle?:
 
 function BookingDialog({
   initial,
-  appointments,
   saving,
   error,
   onCancel,
   onBook,
 }: {
   initial: { date: string; time: string }
-  appointments: Appointment[]
   saving: boolean
   error: string
   onCancel: () => void
@@ -165,7 +162,6 @@ function BookingDialog({
 
   const start = `${date}T${time}`
   const repeat = weekly ? ("weekly" as const) : undefined
-  const clashes = date && time ? overlappingAppointments(appointments, { start, duration_minutes: duration, repeat }) : []
   const ready = Boolean(patientId && date && time)
 
   const submit = (event: FormEvent) => {
@@ -257,12 +253,6 @@ function BookingDialog({
           </Select>
         </div>
 
-        {clashes.length > 0 && (
-          <p className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
-            Overlaps {clashes.map((clash) => `${patientFullName(getPatient(clash.patient_id)!)} at ${timeLabel(appointmentStartMinutes(clash))}`).join(", ")}.
-            You can still book it.
-          </p>
-        )}
         {error && <p className="text-sm text-destructive">{error}</p>}
 
         <div className="flex gap-3 pt-1">
@@ -450,7 +440,6 @@ function CalendarContent() {
       {booking && (
         <BookingDialog
           initial={booking}
-          appointments={appointments}
           saving={saving}
           error={saveError}
           onCancel={() => setBooking(null)}

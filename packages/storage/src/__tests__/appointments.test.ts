@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  overlappingAppointments,
   parseAppointmentInput,
   parseSchedule,
   occurrencesInWeek,
@@ -107,24 +106,4 @@ test("a stored schedule drops entries that no longer make sense", () => {
   assert.deepEqual(parseSchedule(stored)?.appointments.map((a) => a.id), ["a-1", "a-2"])
   assert.equal(parseSchedule({ appointments: "none" }), null)
   assert.equal(parseSchedule("schedule"), null)
-})
-
-test("overlap is same-day and exclusive at the edges", () => {
-  const booked: Appointment[] = [
-    { id: "a-1", patient_id: PATIENT, start: "2026-12-07T09:00", duration_minutes: 30, reason: "" },
-  ]
-  const at = (start: string, duration_minutes = 15) => overlappingAppointments(booked, { start, duration_minutes }).length
-  assert.equal(at("2026-12-07T09:15"), 1)
-  assert.equal(at("2026-12-07T08:50"), 1)
-  assert.equal(at("2026-12-07T09:30"), 0)
-  assert.equal(at("2026-12-07T08:45"), 0)
-  assert.equal(at("2026-12-08T09:15"), 0)
-  assert.equal(at("2026-12-14T09:15"), 0)
-
-  const weekly: Appointment[] = [{ ...booked[0], repeat: "weekly" }]
-  const clash = (start: string, repeat?: "weekly") => overlappingAppointments(weekly, { start, duration_minutes: 15, repeat }).length
-  assert.equal(clash("2026-12-14T09:15"), 1)
-  assert.equal(clash("2026-11-30T09:15"), 0)
-  assert.equal(clash("2026-11-30T09:15", "weekly"), 1)
-  assert.equal(clash("2026-12-15T09:15"), 0)
 })
