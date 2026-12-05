@@ -11,6 +11,10 @@
  * appointment at half past nine is at half past nine whichever laptop shows
  * it.
  *
+ * An appointment either happens once or repeats every week from its start
+ * date on (`repeat: "weekly"`), on the same weekday at the same time. The
+ * book stores the one entry; occurrencesInWeek lays it out for a given week.
+ *
  * Reasons stay administrative ("Review appointment"), never a presenting
  * complaint: what the patient has come about is what the clinician uncovers
  * in the consultation, and the study measures that reasoning (see patients.ts).
@@ -26,10 +30,14 @@ export interface Appointment {
   start: string
   duration_minutes: number
   reason: string
+  /** Set when the appointment recurs: every week from `start` on. */
+  repeat?: AppointmentRepeat
 }
 
+export type AppointmentRepeat = "weekly"
+
 export interface Schedule {
-  version: 1
+  version: 2
   appointments: Appointment[]
   updated_at: string
 }
@@ -91,10 +99,10 @@ export function parseAppointmentInput(value: unknown): { ok: true; input: Appoin
     return { ok: false, error: "Duration must be between 5 minutes and 4 hours" }
   }
   const reason = typeof raw.reason === "string" ? raw.reason.trim().slice(0, MAX_REASON_LENGTH) : ""
-  return {
-    ok: true,
-    input: { patient_id: raw.patient_id, start: raw.start, duration_minutes: duration, reason: reason || DEFAULT_APPOINTMENT_REASON },
-  }
+  const input: AppointmentInput = { patient_id: raw.patient_id, start: raw.start, duration_minutes: duration, reason: reason || DEFAULT_APPOINTMENT_REASON }
+  if (raw.repeat === "weekly") input.repeat = "weekly"
+  else if (raw.repeat != null && raw.repeat !== "") return { ok: false, error: "An appointment repeats weekly or not at all" }
+  return { ok: true, input }
 }
 
 function isAppointment(value: unknown): value is Appointment {
@@ -117,7 +125,7 @@ export function parseSchedule(value: unknown): Schedule | null {
   const raw = value as { appointments?: unknown; updated_at?: unknown }
   if (!Array.isArray(raw.appointments)) return null
   return {
-    version: 1,
+    version: 2,
     appointments: sortAppointments(raw.appointments.filter(isAppointment)),
     updated_at: typeof raw.updated_at === "string" ? raw.updated_at : "",
   }
@@ -135,25 +143,60 @@ export function withAppointment(schedule: Schedule, input: AppointmentInput, now
   const appointment: Appointment = { id: newAppointmentId(), ...input }
   return {
     appointment,
-    schedule: { version: 1, appointments: sortAppointments([...schedule.appointments, appointment]), updated_at: now.toISOString() },
+    schedule: { version: 2, appointments: sortAppointments([...schedule.appointments, appointment]), updated_at: now.toISOString() },
   }
 }
 
 export function withoutAppointment(schedule: Schedule, id: string, now: Date = new Date()): Schedule {
-  return { version: 1, appointments: schedule.appointments.filter((a) => a.id !== id), updated_at: now.toISOString() }
+  return { version: 2, appointments: schedule.appointments.filter((a) => a.id !== id), updated_at: now.toISOString() }
 }
 
-/** Other appointments whose time overlaps the given slot on the same day. */
+function dateOf(appointment: Pick<Appointment, "start">): Date {
+  const [year, month, day] = appointmentDay(appointment).split("-").map(Number)
+  return new Date(year, month - 1, day)
+}
+
+/** Whether two appointments ever fall on the same day, counting repeats. */
+function shareADay(a: Pick<Appointment, "start" | "repeat">, b: Pick<Appointment, "start" | "repeat">): boolean {
+  const dayA = appointmentDay(a)
+  const dayB = appointmentDay(b)
+  if (dayA === dayB) return true
+  if (dateOf(a).getDay() !== dateOf(b).getDay()) return false
+  // Same weekday, different dates: they meet only if the earlier one repeats.
+  return dayA < dayB ? a.repeat === "weekly" : b.repeat === "weekly"
+}
+
+/**
+ * The appointments that take place in the week starting `weekStart` (a
+ * Monday): one-off appointments dated in it, and each weekly appointment
+ * that has started by then, moved onto that week's date. An occurrence keeps
+ * its appointment's id.
+ */
+export function occurrencesInWeek(appointments: Appointment[], weekStart: Date): Appointment[] {
+  const from = dayKey(weekStart)
+  const to = dayKey(addDays(weekStart, 7))
+  const occurrences: Appointment[] = []
+  for (const appointment of appointments) {
+    const day = appointmentDay(appointment)
+    if (day >= from && day < to) occurrences.push(appointment)
+    else if (appointment.repeat === "weekly" && day < from) {
+      const date = addDays(weekStart, (dateOf(appointment).getDay() + 6) % 7)
+      occurrences.push({ ...appointment, start: `${dayKey(date)}${appointment.start.slice(10)}` })
+    }
+  }
+  return sortAppointments(occurrences)
+}
+
+/** Other appointments whose time overlaps the given slot on a day they share, repeats included. */
 export function overlappingAppointments(
   appointments: Appointment[],
-  slot: Pick<Appointment, "start" | "duration_minutes">,
+  slot: Pick<Appointment, "start" | "duration_minutes" | "repeat">,
 ): Appointment[] {
   if (!isRealStart(slot.start)) return []
-  const day = appointmentDay(slot)
   const from = appointmentStartMinutes(slot)
   const to = from + slot.duration_minutes
   return appointments.filter((other) => {
-    if (appointmentDay(other) !== day) return false
+    if (!shareADay(other, slot)) return false
     const otherFrom = appointmentStartMinutes(other)
     return otherFrom < to && from < otherFrom + other.duration_minutes
   })
@@ -173,9 +216,10 @@ export function addDays(date: Date, days: number): Date {
 }
 
 /**
- * The mock book a new schedule starts with: this week and next, Monday to
- * Friday, a few appointments a day spread across the register. Built from
- * the day the schedule is first opened so the calendar never opens empty.
+ * The mock book a new schedule starts with: a working week, Monday to
+ * Friday, a few appointments a day spread across the register, each set to
+ * repeat weekly from the week the schedule is first opened. They are
+ * ordinary repeating appointments: remove or add to them like any other.
  * [weekday offset from this Monday, start (minutes past midnight), minutes, patient index, reason]
  */
 const SEED: Array<[number, number, number, number, string]> = [
@@ -190,23 +234,37 @@ const SEED: Array<[number, number, number, number, string]> = [
   [3, 13 * 60 + 30, 15, 2, "Review appointment"],
   [4, 9 * 60 + 15, 15, 0, "GP appointment"],
   [4, 11 * 60 + 30, 15, 1, "Telephone follow-up"],
-  [7, 9 * 60, 15, 2, "GP appointment"],
-  [8, 10 * 60 + 15, 20, 0, "Review appointment"],
-  [9, 14 * 60 + 30, 15, 1, "GP appointment"],
-  [10, 9 * 60 + 45, 30, 2, "Annual review"],
-  [11, 16 * 60, 10, 0, "Telephone follow-up"],
 ]
+
+const SEED_ID_PREFIX = "a-seed-"
 
 export function seedSchedule(today: Date = new Date()): Schedule {
   const monday = startOfWeek(today)
   const appointments = SEED.map(([offset, minutes, duration, patientIndex, reason], index): Appointment => ({
-    id: `a-seed-${String(index + 1).padStart(2, "0")}`,
+    id: `${SEED_ID_PREFIX}${String(index + 1).padStart(2, "0")}`,
     patient_id: PATIENTS[patientIndex % PATIENTS.length].id,
     start: startAt(addDays(monday, offset), minutes),
     duration_minutes: duration,
     reason,
+    repeat: "weekly",
   }))
-  return { version: 1, appointments: sortAppointments(appointments), updated_at: today.toISOString() }
+  return { version: 2, appointments: sortAppointments(appointments), updated_at: today.toISOString() }
+}
+
+/**
+ * Read a stored book, bringing one written before appointments could repeat
+ * up to date: its dated mock entries give way to the weekly ones, and
+ * everything booked by hand is kept. `changed` says the book needs saving.
+ */
+export function readStoredSchedule(value: unknown, today: Date = new Date()): { schedule: Schedule; changed: boolean } | null {
+  const schedule = parseSchedule(value)
+  if (!schedule) return null
+  if ((value as { version?: unknown }).version === 2) return { schedule, changed: false }
+  const booked = schedule.appointments.filter((a) => !a.id.startsWith(SEED_ID_PREFIX))
+  return {
+    schedule: { version: 2, appointments: sortAppointments([...booked, ...seedSchedule(today).appointments]), updated_at: today.toISOString() },
+    changed: true,
+  }
 }
 
 // ── Browser side ──────────────────────────────────────────────────────────────
@@ -224,8 +282,11 @@ export interface LoadedSchedule {
 
 function readLocal(): Schedule {
   try {
-    const stored = parseSchedule(JSON.parse(window.localStorage.getItem(LOCAL_KEY) ?? "null"))
-    if (stored) return stored
+    const stored = readStoredSchedule(JSON.parse(window.localStorage.getItem(LOCAL_KEY) ?? "null"))
+    if (stored) {
+      if (stored.changed) writeLocal(stored.schedule)
+      return stored.schedule
+    }
   } catch {
     // Unreadable copy: start the book again below.
   }

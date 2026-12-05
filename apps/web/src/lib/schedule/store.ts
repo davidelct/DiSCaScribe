@@ -12,7 +12,7 @@
  * (seedSchedule), so the calendar opens populated and stays that way.
  */
 
-import { parseSchedule, seedSchedule, type Schedule } from "@storage/appointments"
+import { readStoredSchedule, seedSchedule, type Schedule } from "@storage/appointments"
 import type { StorageClient } from "@/lib/archival"
 
 const CONTAINER = "practice-schedule"
@@ -30,8 +30,12 @@ async function write(client: StorageClient, containerId: string, schedule: Sched
 async function read(client: StorageClient): Promise<{ schedule: Schedule; containerId: string; fileId?: string }> {
   const { containerId, fileId } = await locate(client)
   if (fileId) {
-    const stored = parseSchedule(await (await client.downloadFile(fileId)).json().catch(() => null))
-    if (stored) return { schedule: stored, containerId, fileId }
+    const stored = readStoredSchedule(await (await client.downloadFile(fileId)).json().catch(() => null))
+    if (stored) {
+      // A book from before appointments could repeat: save it brought up to date.
+      if (stored.changed) await write(client, containerId, stored.schedule, fileId)
+      return { schedule: stored.schedule, containerId, fileId }
+    }
   }
   // No book yet, or one that cannot be read: start from the mock entries.
   const schedule = seedSchedule()

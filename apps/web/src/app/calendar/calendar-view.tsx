@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "r
 import Link from "next/link"
 import useSWR from "swr"
 import { format } from "date-fns"
-import { CalendarDays, ChevronLeft, ChevronRight, Clock, Mic, Plus, Trash2, X } from "lucide-react"
+import { CalendarDays, ChevronLeft, ChevronRight, Clock, Mic, Plus, Repeat, Trash2, X } from "lucide-react"
 import { Button } from "@ui/lib/ui/button"
 import { Input } from "@ui/lib/ui/input"
 import { Label } from "@ui/lib/ui/label"
@@ -32,6 +32,7 @@ import {
   cancelAppointment,
   dayKey,
   loadSchedule,
+  occurrencesInWeek,
   overlappingAppointments,
   startOfWeek,
   type Appointment,
@@ -160,15 +161,17 @@ function BookingDialog({
   const [time, setTime] = useState(initial.time)
   const [duration, setDuration] = useState(15)
   const [reason, setReason] = useState("")
+  const [weekly, setWeekly] = useState(false)
 
   const start = `${date}T${time}`
-  const clashes = date && time ? overlappingAppointments(appointments, { start, duration_minutes: duration }) : []
+  const repeat = weekly ? ("weekly" as const) : undefined
+  const clashes = date && time ? overlappingAppointments(appointments, { start, duration_minutes: duration, repeat }) : []
   const ready = Boolean(patientId && date && time)
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!ready || saving) return
-    onBook({ patient_id: patientId, start, duration_minutes: duration, reason })
+    onBook({ patient_id: patientId, start, duration_minutes: duration, reason, repeat })
   }
 
   return (
@@ -239,6 +242,21 @@ function BookingDialog({
           />
         </div>
 
+        <div className="space-y-2">
+          <Label htmlFor="appointment-repeat" className={FIELD_LABEL}>
+            Repeat
+          </Label>
+          <Select value={weekly ? "weekly" : "none"} onValueChange={(value) => setWeekly(value === "weekly")}>
+            <SelectTrigger id="appointment-repeat" aria-label="Repeat" className="h-9 w-full rounded-md">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">Does not repeat</SelectItem>
+              <SelectItem value="weekly">Every week</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
         {clashes.length > 0 && (
           <p className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
             Overlaps {clashes.map((clash) => `${patientFullName(getPatient(clash.patient_id)!)} at ${timeLabel(appointmentStartMinutes(clash))}`).join(", ")}.
@@ -295,6 +313,12 @@ function AppointmentDialog({
           <span className="tabular-nums">{timeRange(appointment)}</span>
           <span className="text-muted-foreground">· {appointment.duration_minutes} min</span>
         </div>
+        {appointment.repeat === "weekly" && (
+          <div className="flex items-center gap-2.5 text-foreground">
+            <Repeat className="h-4 w-4 text-muted-foreground" />
+            Repeats every week
+          </div>
+        )}
         <div className="rounded-md border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
           Age {patientAge(patient)} · {patient.sex === "male" ? "Male" : "Female"} · NHS{" "}
           <span className="font-mono text-foreground">{formatNhsNumber(patient.nhs_number)}</span>
@@ -309,7 +333,9 @@ function AppointmentDialog({
       <div className="mt-5 flex items-center gap-3">
         {confirming ? (
           <>
-            <span className="flex-1 text-sm text-muted-foreground">Remove this appointment?</span>
+            <span className="flex-1 text-sm text-muted-foreground">
+              {appointment.repeat === "weekly" ? "Remove this appointment from every week?" : "Remove this appointment?"}
+            </span>
             <Button size="sm" variant="ghost" onClick={() => setConfirming(false)} disabled={saving} className="h-9 rounded-md px-3">
               Keep
             </Button>
@@ -362,7 +388,7 @@ function CalendarContent() {
 
   const appointments = useMemo(() => data?.schedule.appointments ?? [], [data])
   const weekEnd = dayKey(addDays(weekStart, 7))
-  const inWeek = appointments.filter((a) => appointmentDay(a) >= dayKey(weekStart) && appointmentDay(a) < weekEnd)
+  const inWeek = useMemo(() => occurrencesInWeek(appointments, weekStart), [appointments, weekStart])
   const todayKey = dayKey(now)
   // The surgery week is Monday to Friday; the weekend only appears when
   // something is booked on it, or when it is the weekend now.
@@ -378,7 +404,7 @@ function CalendarContent() {
   )
   const hours = Array.from({ length: (dayEnd - dayStart) / 60 }, (_, index) => dayStart + index * 60)
   const nowMinutes = now.getHours() * 60 + now.getMinutes()
-  const opened = openId ? appointments.find((a) => a.id === openId) : undefined
+  const opened = openId ? inWeek.find((a) => a.id === openId) : undefined
 
   const run = async (action: () => Promise<LoadedSchedule>, done: () => void) => {
     setSaving(true)

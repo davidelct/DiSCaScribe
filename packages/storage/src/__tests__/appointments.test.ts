@@ -4,6 +4,8 @@ import {
   overlappingAppointments,
   parseAppointmentInput,
   parseSchedule,
+  occurrencesInWeek,
+  readStoredSchedule,
   seedSchedule,
   startOfWeek,
   withAppointment,
@@ -14,19 +16,46 @@ import { PATIENTS, getPatient } from "../patients.js"
 
 const PATIENT = PATIENTS[0].id
 
-test("the seeded book covers this week and next, on weekdays, for registered patients", () => {
+test("the seeded book is one working week of weekly appointments for registered patients", () => {
   const wednesday = new Date(2026, 11, 9, 15, 0)
   const { appointments } = seedSchedule(wednesday)
   assert.ok(appointments.length > 10)
   assert.equal(appointments[0].start, "2026-12-07T09:00")
   for (const appointment of appointments) {
     assert.ok(getPatient(appointment.patient_id))
-    const [year, month, day] = appointment.start.slice(0, 10).split("-").map(Number)
-    const date = new Date(year, month - 1, day)
-    assert.ok(date.getDay() >= 1 && date.getDay() <= 5, `${appointment.start} is a weekday`)
-    assert.ok(date >= new Date(2026, 11, 7) && date < new Date(2026, 11, 21))
+    assert.equal(appointment.repeat, "weekly")
+    assert.ok(appointment.start >= "2026-12-07" && appointment.start < "2026-12-12", `${appointment.start} is Monday to Friday`)
   }
   assert.equal(new Set(appointments.map((a) => a.id)).size, appointments.length)
+})
+
+test("a weekly appointment occurs in every week from its start on, a one-off only in its own", () => {
+  const book: Appointment[] = [
+    { id: "a-w", patient_id: PATIENT, start: "2026-12-09T10:00", duration_minutes: 15, reason: "", repeat: "weekly" },
+    { id: "a-1", patient_id: PATIENT, start: "2026-12-10T11:00", duration_minutes: 15, reason: "" },
+  ]
+  const starts = (monday: Date) => occurrencesInWeek(book, monday).map((a) => `${a.id} ${a.start}`)
+  assert.deepEqual(starts(new Date(2026, 11, 7)), ["a-w 2026-12-09T10:00", "a-1 2026-12-10T11:00"])
+  assert.deepEqual(starts(new Date(2026, 11, 14)), ["a-w 2026-12-16T10:00"])
+  assert.deepEqual(starts(new Date(2027, 0, 4)), ["a-w 2027-01-06T10:00"])
+  assert.deepEqual(starts(new Date(2026, 10, 30)), [])
+})
+
+test("a book from before repeats swaps its dated mock entries for weekly ones and keeps the rest", () => {
+  const old = {
+    version: 1,
+    updated_at: "",
+    appointments: [
+      { id: "a-seed-01", patient_id: PATIENT, start: "2026-12-07T09:00", duration_minutes: 15, reason: "GP appointment" },
+      { id: "a-mine", patient_id: PATIENT, start: "2026-12-08T12:00", duration_minutes: 15, reason: "Booked by hand" },
+    ],
+  }
+  const upgraded = readStoredSchedule(old, new Date(2026, 11, 9))
+  assert.equal(upgraded?.changed, true)
+  const kept = upgraded!.schedule.appointments
+  assert.ok(kept.some((a) => a.id === "a-mine" && !a.repeat))
+  assert.ok(kept.filter((a) => a.id.startsWith("a-seed-")).every((a) => a.repeat === "weekly"))
+  assert.equal(readStoredSchedule(upgraded!.schedule)?.changed, false)
 })
 
 test("the week starts on Monday, including for a Sunday", () => {
@@ -53,7 +82,7 @@ test("a new appointment needs a registered patient, a real time and a sane durat
 })
 
 test("booking and cancelling keep the book sorted and leave the original untouched", () => {
-  const empty = { version: 1 as const, appointments: [], updated_at: "" }
+  const empty = { version: 2 as const, appointments: [], updated_at: "" }
   const later = withAppointment(empty, { patient_id: PATIENT, start: "2026-12-07T11:00", duration_minutes: 15, reason: "A" })
   const earlier = withAppointment(later.schedule, { patient_id: PATIENT, start: "2026-12-07T09:00", duration_minutes: 15, reason: "B" })
   assert.deepEqual(earlier.schedule.appointments.map((a) => a.reason), ["B", "A"])
@@ -90,4 +119,12 @@ test("overlap is same-day and exclusive at the edges", () => {
   assert.equal(at("2026-12-07T09:30"), 0)
   assert.equal(at("2026-12-07T08:45"), 0)
   assert.equal(at("2026-12-08T09:15"), 0)
+  assert.equal(at("2026-12-14T09:15"), 0)
+
+  const weekly: Appointment[] = [{ ...booked[0], repeat: "weekly" }]
+  const clash = (start: string, repeat?: "weekly") => overlappingAppointments(weekly, { start, duration_minutes: 15, repeat }).length
+  assert.equal(clash("2026-12-14T09:15"), 1)
+  assert.equal(clash("2026-11-30T09:15"), 0)
+  assert.equal(clash("2026-11-30T09:15", "weekly"), 1)
+  assert.equal(clash("2026-12-15T09:15"), 0)
 })
