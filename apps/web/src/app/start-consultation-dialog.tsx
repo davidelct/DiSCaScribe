@@ -7,8 +7,9 @@
  * deliberately NOT chosen here: it comes from Settings and is only displayed,
  * so the arm can't be flipped casually per consultation.
  *
- * Reached from two places. A patient's chart fixes the patient. The
- * consultations tab offers the register as a dropdown that defaults to
+ * Reached from three places. A patient's chart fixes the patient, as does an
+ * appointment in the calendar, which also carries its type in as the reason
+ * for visit. The consultations tab offers the register as a dropdown that defaults to
  * "Unregistered patient": someone is always in the room, but their record
  * need not be on the register for the consultation to be recorded.
  */
@@ -36,6 +37,8 @@ export interface StartConsultationDialogProps {
    * offers the register as a dropdown, with no patient selected by default.
    */
   patient?: Patient
+  /** What the reason for visit starts as (an appointment's type); still editable. */
+  initialVisitReason?: string
   starting: boolean
   onCancel: () => void
   onRecord: (patient: Patient | undefined, visitReason: string) => void
@@ -44,12 +47,13 @@ export interface StartConsultationDialogProps {
 
 export function StartConsultationDialog({
   patient: fixedPatient,
+  initialVisitReason = "",
   starting,
   onCancel,
   onRecord,
   onUpload,
 }: StartConsultationDialogProps) {
-  const [visitReason, setVisitReason] = useState("")
+  const [visitReason, setVisitReason] = useState(initialVisitReason)
   const [chosenPatientId, setChosenPatientId] = useState(UNREGISTERED)
   const [preferredDeviceId] = useState(() => getPreferences().preferredInputDeviceId || "")
   const fileInputRef = useRef<HTMLInputElement>(null)

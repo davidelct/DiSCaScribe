@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Shared EPR chrome: brand, the three top-level tabs (patients,
+ * Shared EPR chrome: brand, the four top-level tabs (patients, calendar,
  * consultations, stimulated recall) and the settings page link. Being on
  * every page, it also runs the once-per-load audit log housekeeping.
  */
@@ -9,7 +9,7 @@
 import { useEffect } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { AudioLines, ClipboardList, MessageSquareQuote, Settings, Users, type LucideIcon } from "lucide-react"
+import { AudioLines, CalendarDays, ClipboardList, MessageSquareQuote, Settings, Users, type LucideIcon } from "lucide-react"
 import { cn } from "@ui/lib/utils"
 import { initializeAuditLog } from "@storage"
 
@@ -21,6 +21,7 @@ import { initializeAuditLog } from "@storage"
 function navTabs(pathname: string): Array<{ href: string; label: string; icon: LucideIcon; active: boolean }> {
   return [
     { href: "/", label: "Patients", icon: Users, active: pathname === "/" || pathname.startsWith("/patients") },
+    { href: "/calendar", label: "Calendar", icon: CalendarDays, active: pathname.startsWith("/calendar") },
     {
       href: "/consultations",
       label: "Consultations",
