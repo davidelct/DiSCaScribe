@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "r
 import Link from "next/link"
 import useSWR from "swr"
 import { format } from "date-fns"
-import { CalendarDays, ChevronLeft, ChevronRight, Clock, MessageSquareText, Mic, Plus, Repeat, Trash2, X } from "lucide-react"
+import { CalendarDays, ChevronLeft, ChevronRight, Clock, MessageSquareText, Mic, Pencil, Plus, Repeat, Trash2, X } from "lucide-react"
 import { Button } from "@ui/lib/ui/button"
 import { Input } from "@ui/lib/ui/input"
 import { Label } from "@ui/lib/ui/label"
@@ -37,6 +37,7 @@ import {
   loadSchedule,
   occurrencesInWeek,
   startOfWeek,
+  updateAppointment,
   type Appointment,
   type AppointmentInput,
   type LoadedSchedule,
@@ -145,24 +146,29 @@ function DialogHeading({ title, subtitle, onClose }: { title: string; subtitle?:
 
 function BookingDialog({
   initial,
+  editing,
   saving,
   error,
   onCancel,
   onBook,
 }: {
   initial: { date: string; time: string }
+  /** The appointment being changed; absent when booking a new one. */
+  editing?: Appointment
   saving: boolean
   error: string
   onCancel: () => void
   onBook: (input: AppointmentInput) => void
 }) {
-  const [patientId, setPatientId] = useState("")
+  const [patientId, setPatientId] = useState(editing?.patient_id ?? "")
   const [date, setDate] = useState(initial.date)
   const [time, setTime] = useState(initial.time)
-  const [duration, setDuration] = useState(15)
-  const [reason, setReason] = useState(DEFAULT_APPOINTMENT_REASON)
-  const [detail, setDetail] = useState("")
-  const [weekly, setWeekly] = useState(false)
+  const [duration, setDuration] = useState(editing?.duration_minutes ?? 15)
+  const [reason, setReason] = useState(editing?.reason ?? DEFAULT_APPOINTMENT_REASON)
+  const [detail, setDetail] = useState(editing?.detail ?? "")
+  const [weekly, setWeekly] = useState(editing?.repeat === "weekly")
+  // A type saved before the list was fixed stays selectable.
+  const types = APPOINTMENT_TYPES.includes(reason as (typeof APPOINTMENT_TYPES)[number]) ? APPOINTMENT_TYPES : [reason, ...APPOINTMENT_TYPES]
 
   const start = `${date}T${time}`
   const repeat = weekly ? ("weekly" as const) : undefined
@@ -176,7 +182,7 @@ function BookingDialog({
 
   return (
     <Overlay onClose={onCancel}>
-      <DialogHeading title="New appointment" onClose={onCancel} />
+      <DialogHeading title={editing ? "Edit appointment" : "New appointment"} onClose={onCancel} />
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="appointment-patient" className={FIELD_LABEL}>
@@ -237,7 +243,7 @@ function BookingDialog({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {APPOINTMENT_TYPES.map((type) => (
+              {types.map((type) => (
                 <SelectItem key={type} value={type}>
                   {type}
                 </SelectItem>
@@ -281,7 +287,7 @@ function BookingDialog({
             Cancel
           </Button>
           <Button type="submit" disabled={!ready || saving} className="flex-[2] rounded-md bg-primary text-primary-foreground shadow-soft hover:bg-brand-strong">
-            {saving ? "Booking…" : "Book appointment"}
+            {editing ? (saving ? "Saving…" : "Save changes") : saving ? "Booking…" : "Book appointment"}
           </Button>
         </div>
       </form>
@@ -296,6 +302,7 @@ function AppointmentDialog({
   saving,
   error,
   onClose,
+  onEdit,
   onRemove,
   onStartConsultation,
 }: {
@@ -303,6 +310,7 @@ function AppointmentDialog({
   saving: boolean
   error: string
   onClose: () => void
+  onEdit: () => void
   onRemove: () => void
   onStartConsultation: () => void
 }) {
@@ -369,6 +377,10 @@ function AppointmentDialog({
               <Trash2 className="mr-2 h-4 w-4" />
               Remove
             </Button>
+            <Button variant="outline" onClick={onEdit} className="h-9 rounded-md">
+              <Pencil className="mr-2 h-4 w-4" />
+              Edit
+            </Button>
             <Button onClick={onStartConsultation} className="h-9 flex-1 rounded-md bg-primary text-primary-foreground shadow-soft hover:bg-brand-strong">
               <Mic className="mr-2 h-4 w-4" />
               Start consultation
@@ -405,6 +417,7 @@ function CalendarContent() {
   const weekStart = useMemo(() => startOfWeek(cursor), [cursor])
   const [booking, setBooking] = useState<{ date: string; time: string } | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [consulting, setConsulting] = useState<Appointment | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState("")
@@ -429,6 +442,8 @@ function CalendarContent() {
   const hours = Array.from({ length: (dayEnd - dayStart) / 60 }, (_, index) => dayStart + index * 60)
   const nowMinutes = now.getHours() * 60 + now.getMinutes()
   const opened = openId ? inWeek.find((a) => a.id === openId) : undefined
+  // Edit the stored appointment, not this week's occurrence of it: a repeating one keeps its own start date.
+  const editing = editingId ? appointments.find((a) => a.id === editingId) : undefined
 
   const run = async (action: () => Promise<LoadedSchedule>, done: () => void) => {
     setSaving(true)
@@ -481,12 +496,27 @@ function CalendarContent() {
           onBook={(input) => void run(() => bookAppointment(input), () => setBooking(null))}
         />
       )}
-      {opened && !consulting && (
+      {editing && (
+        <BookingDialog
+          key={editing.id}
+          initial={{ date: appointmentDay(editing), time: editing.start.slice(11) }}
+          editing={editing}
+          saving={saving}
+          error={saveError}
+          onCancel={() => setEditingId(null)}
+          onBook={(input) => void run(() => updateAppointment(editing.id, input), () => setEditingId(null))}
+        />
+      )}
+      {opened && !consulting && !editing && (
         <AppointmentDialog
           appointment={opened}
           saving={saving}
           error={saveError}
           onClose={() => setOpenId(null)}
+          onEdit={() => {
+            setSaveError("")
+            setEditingId(opened.id)
+          }}
           onRemove={() => void run(() => cancelAppointment(opened.id), () => setOpenId(null))}
           onStartConsultation={() => setConsulting(opened)}
         />

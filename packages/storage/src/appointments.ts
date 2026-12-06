@@ -162,6 +162,16 @@ export function withAppointment(schedule: Schedule, input: AppointmentInput, now
   }
 }
 
+/** The book with one appointment's details replaced; null when it is not in the book. */
+export function withUpdatedAppointment(schedule: Schedule, id: string, input: AppointmentInput, now: Date = new Date()): Schedule | null {
+  if (!schedule.appointments.some((a) => a.id === id)) return null
+  return {
+    version: 2,
+    appointments: sortAppointments(schedule.appointments.map((a) => (a.id === id ? { id, ...input } : a))),
+    updated_at: now.toISOString(),
+  }
+}
+
 export function withoutAppointment(schedule: Schedule, id: string, now: Date = new Date()): Schedule {
   return { version: 2, appointments: schedule.appointments.filter((a) => a.id !== id), updated_at: now.toISOString() }
 }
@@ -322,6 +332,17 @@ export async function bookAppointment(input: AppointmentInput): Promise<LoadedSc
   const shared = await request("", { method: "POST", body: JSON.stringify(parsed.input) })
   if (shared) return { schedule: shared, source: "box" }
   const { schedule } = withAppointment(readLocal(), parsed.input)
+  writeLocal(schedule)
+  return { schedule, source: "local" }
+}
+
+export async function updateAppointment(id: string, input: AppointmentInput): Promise<LoadedSchedule> {
+  const parsed = parseAppointmentInput(input)
+  if (!parsed.ok) throw new Error(parsed.error)
+  const shared = await request(`?id=${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(parsed.input) })
+  if (shared) return { schedule: shared, source: "box" }
+  const schedule = withUpdatedAppointment(readLocal(), id, parsed.input)
+  if (!schedule) throw new Error("That appointment is no longer in the calendar")
   writeLocal(schedule)
   return { schedule, source: "local" }
 }

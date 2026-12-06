@@ -8,6 +8,7 @@ import {
   seedSchedule,
   startOfWeek,
   withAppointment,
+  withUpdatedAppointment,
   withoutAppointment,
   type Appointment,
 } from "../appointments.js"
@@ -116,4 +117,15 @@ test("the reason for an appointment is kept as one trimmed sentence, and left of
   const blank = parseAppointmentInput({ ...base, detail: "   " })
   assert.ok(blank.ok)
   assert.equal("detail" in blank.input, false)
+})
+
+test("editing replaces one appointment's details, keeps its id, and refuses one that is gone", () => {
+  const empty = { version: 2 as const, appointments: [], updated_at: "" }
+  const { schedule, appointment } = withAppointment(empty, { patient_id: PATIENT, start: "2026-12-07T11:00", duration_minutes: 15, reason: "GP appointment", repeat: "weekly" })
+  const edited = withUpdatedAppointment(schedule, appointment.id, { patient_id: PATIENT, start: "2026-12-07T09:30", duration_minutes: 20, reason: "Review appointment", detail: "Cough for three weeks" })
+  assert.deepEqual(edited?.appointments, [
+    { id: appointment.id, patient_id: PATIENT, start: "2026-12-07T09:30", duration_minutes: 20, reason: "Review appointment", detail: "Cough for three weeks" },
+  ])
+  assert.equal(schedule.appointments[0].start, "2026-12-07T11:00")
+  assert.equal(withUpdatedAppointment(schedule, "a-missing", appointment), null)
 })
