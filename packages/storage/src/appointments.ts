@@ -15,9 +15,10 @@
  * date on (`repeat: "weekly"`), on the same weekday at the same time. The
  * book stores the one entry; occurrencesInWeek lays it out for a given week.
  *
- * Reasons stay administrative ("Review appointment"), never a presenting
- * complaint: what the patient has come about is what the clinician uncovers
- * in the consultation, and the study measures that reasoning (see patients.ts).
+ * An appointment has a type from a short fixed list (`reason`, e.g. "Review
+ * appointment") and, optionally, the reason the patient gave when booking, as
+ * one sentence (`detail`). The mock book carries types only: what its
+ * patients have come about is left for the consultation to uncover.
  */
 
 import { PATIENTS, getPatient } from "./patients"
@@ -29,7 +30,10 @@ export interface Appointment {
   /** Local start, "YYYY-MM-DDTHH:mm". */
   start: string
   duration_minutes: number
+  /** The appointment type. */
   reason: string
+  /** Reason for the appointment, in the booker's words: one sentence. */
+  detail?: string
   /** Set when the appointment recurs: every week from `start` on. */
   repeat?: AppointmentRepeat
 }
@@ -45,8 +49,17 @@ export interface Schedule {
 export type AppointmentInput = Omit<Appointment, "id">
 
 export const APPOINTMENT_DURATIONS = [10, 15, 20, 30, 45, 60] as const
-export const DEFAULT_APPOINTMENT_REASON = "GP appointment"
+export const APPOINTMENT_TYPES = [
+  "GP appointment",
+  "New patient check",
+  "Review appointment",
+  "Annual review",
+  "Medication review",
+  "Telephone follow-up",
+] as const
+export const DEFAULT_APPOINTMENT_REASON: string = APPOINTMENT_TYPES[0]
 const MAX_REASON_LENGTH = 120
+export const MAX_DETAIL_LENGTH = 160
 const START_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
 
 function pad(value: number): string {
@@ -100,6 +113,8 @@ export function parseAppointmentInput(value: unknown): { ok: true; input: Appoin
   }
   const reason = typeof raw.reason === "string" ? raw.reason.trim().slice(0, MAX_REASON_LENGTH) : ""
   const input: AppointmentInput = { patient_id: raw.patient_id, start: raw.start, duration_minutes: duration, reason: reason || DEFAULT_APPOINTMENT_REASON }
+  const detail = typeof raw.detail === "string" ? raw.detail.trim().slice(0, MAX_DETAIL_LENGTH) : ""
+  if (detail) input.detail = detail
   if (raw.repeat === "weekly") input.repeat = "weekly"
   else if (raw.repeat != null && raw.repeat !== "") return { ok: false, error: "An appointment repeats weekly or not at all" }
   return { ok: true, input }

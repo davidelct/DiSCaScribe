@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "r
 import Link from "next/link"
 import useSWR from "swr"
 import { format } from "date-fns"
-import { CalendarDays, ChevronLeft, ChevronRight, Clock, Mic, Plus, Repeat, Trash2, X } from "lucide-react"
+import { CalendarDays, ChevronLeft, ChevronRight, Clock, MessageSquareText, Mic, Plus, Repeat, Trash2, X } from "lucide-react"
 import { Button } from "@ui/lib/ui/button"
 import { Input } from "@ui/lib/ui/input"
 import { Label } from "@ui/lib/ui/label"
@@ -25,6 +25,9 @@ import { cn } from "@ui/lib/utils"
 import { PATIENTS, formatNhsNumber, getPatient, patientAge, patientFullName } from "@storage"
 import {
   APPOINTMENT_DURATIONS,
+  APPOINTMENT_TYPES,
+  DEFAULT_APPOINTMENT_REASON,
+  MAX_DETAIL_LENGTH,
   addDays,
   appointmentDay,
   appointmentStartMinutes,
@@ -157,7 +160,8 @@ function BookingDialog({
   const [date, setDate] = useState(initial.date)
   const [time, setTime] = useState(initial.time)
   const [duration, setDuration] = useState(15)
-  const [reason, setReason] = useState("")
+  const [reason, setReason] = useState(DEFAULT_APPOINTMENT_REASON)
+  const [detail, setDetail] = useState("")
   const [weekly, setWeekly] = useState(false)
 
   const start = `${date}T${time}`
@@ -167,12 +171,12 @@ function BookingDialog({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!ready || saving) return
-    onBook({ patient_id: patientId, start, duration_minutes: duration, reason, repeat })
+    onBook({ patient_id: patientId, start, duration_minutes: duration, reason, detail, repeat })
   }
 
   return (
     <Overlay onClose={onCancel}>
-      <DialogHeading title="New appointment" subtitle="Book a registered patient into the calendar." onClose={onCancel} />
+      <DialogHeading title="New appointment" onClose={onCancel} />
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="appointment-patient" className={FIELD_LABEL}>
@@ -192,12 +196,12 @@ function BookingDialog({
           </Select>
         </div>
 
-        <div className="grid grid-cols-[1fr_auto_auto] gap-3">
-          <div className="space-y-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-3">
+          <div className="min-w-0 space-y-2">
             <Label htmlFor="appointment-date" className={FIELD_LABEL}>
               Date
             </Label>
-            <Input id="appointment-date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} className="h-9 rounded-md bg-background" />
+            <Input id="appointment-date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} className="h-9 w-full min-w-0 rounded-md bg-background" />
           </div>
           <div className="space-y-2">
             <Label htmlFor="appointment-time" className={FIELD_LABEL}>
@@ -225,15 +229,32 @@ function BookingDialog({
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="appointment-reason" className={FIELD_LABEL}>
-            Appointment type (optional)
+          <Label htmlFor="appointment-type" className={FIELD_LABEL}>
+            Appointment type
+          </Label>
+          <Select value={reason} onValueChange={setReason}>
+            <SelectTrigger id="appointment-type" aria-label="Appointment type" className="h-9 w-full rounded-md">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {APPOINTMENT_TYPES.map((type) => (
+                <SelectItem key={type} value={type}>
+                  {type}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="appointment-detail" className={FIELD_LABEL}>
+            Reason for appointment (optional)
           </Label>
           <Input
-            id="appointment-reason"
-            placeholder="e.g. GP appointment, Review, Telephone follow-up"
-            value={reason}
-            maxLength={120}
-            onChange={(e) => setReason(e.target.value)}
+            id="appointment-detail"
+            value={detail}
+            maxLength={MAX_DETAIL_LENGTH}
+            onChange={(e) => setDetail(e.target.value)}
             className="h-9 rounded-md bg-background"
           />
         </div>
@@ -303,6 +324,15 @@ function AppointmentDialog({
           <span className="tabular-nums">{timeRange(appointment)}</span>
           <span className="text-muted-foreground">· {appointment.duration_minutes} min</span>
         </div>
+        {appointment.detail && (
+          <div className="flex items-start gap-2.5 text-foreground">
+            <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <span>
+              <span className="text-muted-foreground">Reason: </span>
+              {appointment.detail}
+            </span>
+          </div>
+        )}
         {appointment.repeat === "weekly" && (
           <div className="flex items-center gap-2.5 text-foreground">
             <Repeat className="h-4 w-4 text-muted-foreground" />
@@ -369,7 +399,10 @@ function CalendarContent() {
     revalidateOnFocus: true,
     shouldRetryOnError: false,
   })
-  const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()))
+  // The day the calendar is on; the week shown is the one that holds it.
+  const [cursor, setCursor] = useState(() => addDays(new Date(), 0))
+  const [view, setView] = useState<"week" | "day">("week")
+  const weekStart = useMemo(() => startOfWeek(cursor), [cursor])
   const [booking, setBooking] = useState<{ date: string; time: string } | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const [consulting, setConsulting] = useState<Appointment | null>(null)
@@ -384,7 +417,8 @@ function CalendarContent() {
   // something is booked on it, or when it is the weekend now.
   const saturday = dayKey(addDays(weekStart, 5))
   const hasWeekend = inWeek.some((a) => appointmentDay(a) >= saturday) || (todayKey >= saturday && todayKey < weekEnd)
-  const days = Array.from({ length: hasWeekend ? 7 : 5 }, (_, index) => addDays(weekStart, index))
+  const days = view === "day" ? [cursor] : Array.from({ length: hasWeekend ? 7 : 5 }, (_, index) => addDays(weekStart, index))
+  const step = view === "day" ? 1 : 7
 
   // The grid covers the working day, stretched to whole hours around anything booked outside it.
   const dayStart = Math.min(DEFAULT_DAY_START, ...inWeek.map((a) => Math.floor(appointmentStartMinutes(a) / 60) * 60))
@@ -422,6 +456,7 @@ function CalendarContent() {
   }
 
   const defaultSlot = () => {
+    if (view === "day" && dayKey(cursor) !== todayKey) return { date: dayKey(cursor), time: timeLabel(9 * 60) }
     const inThisWeek = todayKey >= dayKey(weekStart) && todayKey < weekEnd
     const nextSlot = Math.ceil((nowMinutes + 1) / SLOT_MINUTES) * SLOT_MINUTES
     return inThisWeek && nextSlot < dayEnd
@@ -459,7 +494,7 @@ function CalendarContent() {
       {consulting && (
         <StartConsultationDialog
           patient={getPatient(consulting.patient_id)}
-          initialVisitReason={consulting.reason}
+          initialVisitReason={consulting.detail || consulting.reason}
           starting={starting}
           onCancel={() => setConsulting(null)}
           onRecord={(patient, reason) => void launch(patient, reason, { action: "record" })}
@@ -478,28 +513,45 @@ function CalendarContent() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <div role="radiogroup" aria-label="Calendar view" className="flex h-9 items-center rounded-md border border-border bg-muted p-0.5">
+              {(["day", "week"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={view === option}
+                  onClick={() => setView(option)}
+                  className={cn(
+                    "h-full rounded-[5px] px-3 text-sm font-medium transition-colors",
+                    view === option ? "bg-card text-foreground shadow-soft" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {option === "day" ? "Day" : "Week"}
+                </button>
+              ))}
+            </div>
             <div className="flex h-9 items-center rounded-md border border-border bg-card shadow-soft">
               <button
                 type="button"
-                onClick={() => setWeekStart(addDays(weekStart, -7))}
-                aria-label="Previous week"
+                onClick={() => setCursor(addDays(cursor, -step))}
+                aria-label={view === "day" ? "Previous day" : "Previous week"}
                 className="flex h-full w-9 items-center justify-center rounded-l-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <span className="min-w-44 border-x border-border px-3 text-center text-sm font-medium tabular-nums text-foreground">
-                {weekLabel(days)}
+              <span className="min-w-52 border-x border-border px-3 text-center text-sm font-medium tabular-nums text-foreground">
+                {view === "day" ? format(cursor, "EEEE d MMMM yyyy") : weekLabel(days)}
               </span>
               <button
                 type="button"
-                onClick={() => setWeekStart(addDays(weekStart, 7))}
-                aria-label="Next week"
+                onClick={() => setCursor(addDays(cursor, step))}
+                aria-label={view === "day" ? "Next day" : "Next week"}
                 className="flex h-full w-9 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>
-            <Button variant="outline" onClick={() => setWeekStart(startOfWeek(new Date()))} className="h-9 rounded-md">
+            <Button variant="outline" onClick={() => setCursor(addDays(new Date(), 0))} className="h-9 rounded-md">
               Today
             </Button>
             <Button
@@ -524,7 +576,7 @@ function CalendarContent() {
           </div>
         ) : (
           <div className={cn("animate-fade-up overflow-x-auto rounded-md border border-border bg-card shadow-soft surface", isLoading && "opacity-60")}>
-            <div className="min-w-[720px]">
+            <div className={view === "day" ? undefined : "min-w-[720px]"}>
               {/* Day headings */}
               <div className="flex border-b border-border">
                 <div className="w-14 shrink-0" />

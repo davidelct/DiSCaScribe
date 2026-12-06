@@ -107,3 +107,13 @@ test("a stored schedule drops entries that no longer make sense", () => {
   assert.equal(parseSchedule({ appointments: "none" }), null)
   assert.equal(parseSchedule("schedule"), null)
 })
+
+test("the reason for an appointment is kept as one trimmed sentence, and left off when blank", () => {
+  const base = { patient_id: PATIENT, start: "2026-12-07T09:00", duration_minutes: 15, reason: "Review appointment" }
+  const withReason = parseAppointmentInput({ ...base, detail: "  Cough for three weeks  " })
+  assert.ok(withReason.ok)
+  assert.equal(withReason.input.detail, "Cough for three weeks")
+  const blank = parseAppointmentInput({ ...base, detail: "   " })
+  assert.ok(blank.ok)
+  assert.equal("detail" in blank.input, false)
+})
