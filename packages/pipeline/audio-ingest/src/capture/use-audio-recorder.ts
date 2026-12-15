@@ -54,6 +54,7 @@ const CALL_AUDIBLE_PEAK = 0.01
 interface UseAudioRecorderReturn {
   isRecording: boolean
   isPaused: boolean
+  /** Whole seconds of audio recorded, pauses excluded. */
   duration: number
   /**
    * Start capturing. With the stream of an online call (see call-audio.ts)
@@ -108,7 +109,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
   const resamplerRef = useRef<StreamingResampler | null>(null)
   const bufferRef = useRef(new SampleBuffer())
   const allSamplesRef = useRef<Float32Array[]>([])
-  const timerRef = useRef<NodeJS.Timeout | null>(null)
+  const recordedSamplesRef = useRef(0)
   const seqRef = useRef(0)
   const pausedRef = useRef(false)
   const isRecordingRef = useRef(false)
@@ -126,17 +127,11 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     emitSegmentsRef.current = emitSegments
   }, [emitSegments])
 
-  const startTimer = useCallback(() => {
-    timerRef.current = setInterval(() => {
-      setDuration((prev) => prev + 1)
-    }, 1000)
-  }, [])
-
-  const stopTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current)
-      timerRef.current = null
-    }
+  // The clock is the audio itself. A timer would fall behind: browsers hold
+  // timers back in a background tab, where the scribe sits during a call.
+  const countRecorded = useCallback((samples: number) => {
+    recordedSamplesRef.current += samples
+    setDuration(Math.floor(recordedSamplesRef.current / TARGET_SAMPLE_RATE))
   }, [])
 
   const cleanupAudio = useCallback(async () => {
@@ -238,6 +233,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
           allSamplesRef.current.push(
             echoCanceller ? echoCanceller.process(resampled, resampledCall) : interleave(resampled, resampledCall),
           )
+          countRecorded(resampled.length)
         }
         return
       }
@@ -245,13 +241,14 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
       if (resampled.length === 0) return
       // Always accumulate the full recording for the final pass.
       allSamplesRef.current.push(resampled)
+      countRecorded(resampled.length)
       // Only chunk/emit live segments when enabled (skipped for final-pass-only providers).
       if (emitSegmentsRef.current) {
         bufferRef.current.push(resampled)
         processSegments()
       }
     },
-    [processSegments],
+    [countRecorded, processSegments],
   )
 
   const setupProcessor = useCallback(async (audioContext: AudioContext, sourceNode: AudioNode, channelCount: 1 | 2) => {
@@ -288,6 +285,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
       setError(null)
       setErrorCode(null)
       setDuration(0)
+      recordedSamplesRef.current = 0
       bufferRef.current.clear()
       allSamplesRef.current = []
       seqRef.current = 0
@@ -363,7 +361,6 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
       isRecordingRef.current = true
       pausedRef.current = false
       setIsPaused(false)
-      startTimer()
     } catch (err) {
       const pipelineError = toAudioIngestError(err, "capture_error")
       setError(pipelineError)
@@ -376,7 +373,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
         pipelineError.details,
       )
     }
-  }, [cleanupAudio, connectCallAudio, microphoneProcessing, preferredInputDeviceId, setupProcessor, startTimer])
+  }, [cleanupAudio, connectCallAudio, microphoneProcessing, preferredInputDeviceId, setupProcessor])
 
   const finalizeRecording = useCallback(async (): Promise<Blob | null> => {
     try {
@@ -420,9 +417,8 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     setIsRecording(false)
     setIsPaused(false)
     pausedRef.current = false
-    stopTimer()
     return finalizeRecording()
-  }, [finalizeRecording, stopTimer])
+  }, [finalizeRecording])
 
   const pauseRecording = useCallback(() => {
     if (!isRecordingRef.current || pausedRef.current) {
@@ -430,9 +426,8 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     }
     pausedRef.current = true
     setIsPaused(true)
-    stopTimer()
     audioContextRef.current?.suspend().catch(() => undefined)
-  }, [stopTimer])
+  }, [])
 
   const resumeRecording = useCallback(() => {
     if (!isRecordingRef.current || !pausedRef.current) {
@@ -440,16 +435,14 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     }
     pausedRef.current = false
     setIsPaused(false)
-    startTimer()
     audioContextRef.current?.resume().catch(() => undefined)
-  }, [startTimer])
+  }, [])
 
   useEffect(() => {
     return () => {
       void cleanupAudio()
-      stopTimer()
     }
-  }, [cleanupAudio, stopTimer])
+  }, [cleanupAudio])
 
   return {
     isRecording,
