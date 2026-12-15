@@ -1,8 +1,10 @@
 /* eslint-env node */
 
+// 'wasm-unsafe-eval' allows WebAssembly, and only that: the echo canceller of
+// online calls is a .wasm file (see echo-canceller.ts).
 const ContentSecurityPolicy = `
   default-src 'self';
-  script-src 'self' 'unsafe-inline' ${process.env.NODE_ENV === "production" ? "" : "'unsafe-eval'"} https://va.vercel-scripts.com;
+  script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ${process.env.NODE_ENV === "production" ? "" : "'unsafe-eval'"} https://va.vercel-scripts.com;
   style-src 'self' 'unsafe-inline';
   img-src 'self' data: blob:;
   font-src 'self' data:;

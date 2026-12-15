@@ -22,6 +22,9 @@ importers:
 
   .:
     dependencies:
+      '@ai-ecoverse/wasm-webrtc-audio-processing':
+        specifier: 2.1.0-2
+        version: 2.1.0-2
       '@anthropic-ai/sdk':
         specifier: ^0.111.0
         version: 0.111.0(zod@3.25.76)
@@ -244,6 +247,9 @@ importers:
         version: 8.48.1(eslint@9.39.1(jiti@2.6.1))(typescript@5.9.3)
 
 packages:
+
+  '@ai-ecoverse/wasm-webrtc-audio-processing@2.1.0-2':
+    resolution: {integrity: sha512-c9BmTi6ibp8CRPEnPfDwVbh5zkpW2urSpxzeS8c5jhgJXrO8Tx3hQ9TaGwSbprAjdhJAmQTPXTZzlbo4OLRrWg==}
 
   '@alloc/quick-lru@5.2.0':
     resolution: {integrity: sha512-UrcABB+4bUrFABwbluTIBErXwvbsU/V7TZWfmbgJfbkwiBuziS9gxdODUyuiecfdGQ85jglMW6juS3+z5TsKLw==}
@@ -3070,6 +3076,8 @@ packages:
     resolution: {integrity: sha512-WPsqwxITS2tzx1bzhIKsEs19ABD5vmCVa4xBo2tq/SrV4RNZtfws1EnCWQXM6yh8bD08a1idvkB5MZSBiZsjwg==}
 
 snapshots:
+
+  '@ai-ecoverse/wasm-webrtc-audio-processing@2.1.0-2': {}
 
   '@alloc/quick-lru@5.2.0': {}
 

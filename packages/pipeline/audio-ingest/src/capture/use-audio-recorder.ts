@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { PipelineStageError, type PipelineError } from "../../../shared/src/error"
 import { toAudioIngestError } from "../errors"
 import { CALL_CHANNEL, MICROPHONE_CHANNEL, type CallAudioStatus } from "./call-audio"
+import { loadCallEchoCanceller, type CallEchoCanceller } from "./echo-canceller"
 import { buildMicrophoneConstraints, type MicrophoneProcessing } from "./capture-constraints"
 import {
   DEFAULT_OVERLAP_MS,
@@ -58,7 +59,8 @@ interface UseAudioRecorderReturn {
    * Start capturing. With the stream of an online call (see call-audio.ts)
    * the recording has two channels, microphone then call, and the microphone
    * always gets the browser's processing: it is one voice on a call, which is
-   * what that processing is for, and echo cancellation keeps the far side out.
+   * what that processing is for. What it leaves of the far side in the
+   * microphone is taken out here; see echo-canceller.ts.
    * The recorder owns the stream from here and stops it when it finishes.
    */
   startRecording: (callAudio?: MediaStream) => Promise<void>
@@ -99,6 +101,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
   /** Where the call audio enters the graph; non-null for the whole of a two-channel recording. */
   const callInputRef = useRef<GainNode | null>(null)
   const callResamplerRef = useRef<StreamingResampler | null>(null)
+  const echoCancellerRef = useRef<CallEchoCanceller | null>(null)
   const callHeardRef = useRef(false)
   const audioContextRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<AudioWorkletNode | ScriptProcessorNode | null>(null)
@@ -155,6 +158,8 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     callSourceRef.current = null
     callInputRef.current = null
     callResamplerRef.current = null
+    echoCancellerRef.current?.destroy()
+    echoCancellerRef.current = null
     setCallAudioStatus(null)
   }, [])
 
@@ -228,7 +233,12 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
           setCallAudioStatus("heard")
         }
         const resampledCall = callResampler.process(call)
-        if (resampled.length > 0) allSamplesRef.current.push(interleave(resampled, resampledCall))
+        if (resampled.length > 0) {
+          const echoCanceller = echoCancellerRef.current
+          allSamplesRef.current.push(
+            echoCanceller ? echoCanceller.process(resampled, resampledCall) : interleave(resampled, resampledCall),
+          )
+        }
         return
       }
 
@@ -329,6 +339,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
 
       if (callAudio) {
         callResamplerRef.current = new StreamingResampler(audioContext.sampleRate, TARGET_SAMPLE_RATE)
+        echoCancellerRef.current = await loadCallEchoCanceller()
         // Meeting audio arrives in stereo; the explicit count mixes it to one
         // channel before it takes its place beside the microphone.
         const callInput = audioContext.createGain()
