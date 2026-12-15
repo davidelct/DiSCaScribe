@@ -11,6 +11,7 @@ import { TranscriptView } from "./transcript-view"
 import { TranscriptSkeleton } from "./transcript-skeleton"
 import { NoteSkeleton } from "./note-skeleton"
 import { AudioPlayer } from "./audio-player"
+import { CallAudioNotice, type CallAudioState } from "./call-audio-notice"
 import { RecordingBar } from "./recording-bar"
 import { RecordingOnlyEditor } from "./recording-only-editor"
 import { TestRequestsCard } from "./test-requests"
@@ -57,6 +58,8 @@ export interface LiveCaptureState {
   onStop?: () => void
   onPause?: () => void
   onResume?: () => void
+  /** Present when the recording is of an online call. */
+  callAudio?: CallAudioState
   /** Processing phase. */
   transcriptionStatus?: CaptureStepStatus
   noteGenerationStatus?: CaptureStepStatus
@@ -81,6 +84,11 @@ export interface NoteEditorProps {
    */
   onStartRecording?: () => void
   onUploadRecording?: (file: File) => void
+  /** Whether the recording to be started is of an online call, and its switch. */
+  onlineCall?: boolean
+  onOnlineCallChange?: (onlineCall: boolean) => void
+  /** Why the last attempt to start recording did not. */
+  startError?: string
   /**
    * Replace the consultation's requests, the blood tests' clinical indication
    * and the imaging request form (both arms, at any point until filing).
@@ -406,6 +414,8 @@ function ScribedNoteEditor({ encounter, onSave, onApprove, live, backLink, onSav
           {live?.noteGenerationStatus === "failed" && (
             <CaptureErrorRow message="Clinical note generation failed." onRetry={live.onRetryNoteGeneration} />
           )}
+
+          {live?.phase === "recording" && live.callAudio && <CallAudioNotice {...live.callAudio} />}
 
           {/* Audio: its own card. The live recording controls morph in place
               into the playback player once the capture stops. */}

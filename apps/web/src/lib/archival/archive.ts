@@ -204,8 +204,10 @@ export interface ArchiveNoteInput {
    * How the recording was captured. Recorded so recordings made with and
    * without the browser's microphone processing can be told apart afterwards;
    * absent for uploaded files and for recordings from before the setting.
+   * An "online_call" has one side per channel, and its `Speaker N` is the
+   * channel rather than the diarizer's reading of the voices.
    */
-  capture?: { microphoneProcessing?: "browser" | "raw" }
+  capture?: { microphoneProcessing?: "browser" | "raw"; source?: "room" | "online_call" }
   transcription: {
     provider: string
     model: string
@@ -328,7 +330,10 @@ export async function archiveNoteAndMetadata(input: ArchiveNoteInput): Promise<A
     language: input.language,
     mode: input.mode ?? null,
     recordingDurationSeconds: input.recordingDurationSeconds ?? null,
-    capture: { microphoneProcessing: input.capture?.microphoneProcessing ?? null },
+    capture: {
+      microphoneProcessing: input.capture?.microphoneProcessing ?? null,
+      source: input.capture?.source ?? null,
+    },
     duplicatedFrom: input.duplicatedFrom ?? null,
     transcription: input.transcription,
     note: input.note

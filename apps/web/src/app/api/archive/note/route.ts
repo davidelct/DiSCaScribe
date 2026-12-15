@@ -23,6 +23,8 @@ interface EncounterPayload {
   recording_duration?: number
   /** "browser" or "raw"; how the microphone was captured. Absent for uploads. */
   microphone_processing?: string
+  /** "room" or "online_call"; what the recording captured. Absent for uploads. */
+  capture_source?: string
   /** "scribed" or "recording_only"; recorded so the archive alone can rebuild the consultation. */
   mode?: string
   /** The consultation this one was duplicated from, when it is a copy. */
@@ -128,6 +130,10 @@ export async function POST(req: NextRequest) {
         microphoneProcessing:
           encounter.microphone_processing === "raw" || encounter.microphone_processing === "browser"
             ? encounter.microphone_processing
+            : undefined,
+        source:
+          encounter.capture_source === "room" || encounter.capture_source === "online_call"
+            ? encounter.capture_source
             : undefined,
       },
       transcription: {

@@ -61,7 +61,7 @@ function ConsultationsContent() {
         <StartConsultationDialog
           starting={starting}
           onCancel={() => setShowStartDialog(false)}
-          onRecord={(patient, reason) => void launch(patient, reason, { action: "record" })}
+          onRecord={(patient, reason, callAudio) => void launch(patient, reason, { action: "record", callAudio })}
           onUpload={(patient, reason, file) => void launch(patient, reason, { action: "upload", file })}
         />
       )}

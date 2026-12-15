@@ -40,7 +40,7 @@ interface ArchivedMetadata {
   language?: string
   mode?: string
   recordingDurationSeconds?: number | null
-  capture?: { microphoneProcessing?: string | null }
+  capture?: { microphoneProcessing?: string | null; source?: string | null }
   duplicatedFrom?: string | null
   note?: { version?: number; source?: string | null; approved?: boolean } | null
 }
@@ -116,6 +116,7 @@ export function encounterFromArchive(archived: ArchivedConsultation): Encounter 
   }
 
   const microphone = meta.capture?.microphoneProcessing
+  const captureSource = meta.capture?.source
   return {
     id: meta.encounterId || folderEncounterId,
     patient_name: meta.patient?.name ?? "",
@@ -146,6 +147,7 @@ export function encounterFromArchive(archived: ArchivedConsultation): Encounter 
       ? { recording_duration: meta.recordingDurationSeconds }
       : {}),
     ...(microphone === "browser" || microphone === "raw" ? { microphone_processing: microphone } : {}),
+    ...(captureSource === "room" || captureSource === "online_call" ? { capture_source: captureSource } : {}),
     ...(meta.duplicatedFrom ? { duplicated_from: meta.duplicatedFrom } : {}),
     archive_status: "archived",
     archive_location: archived.folderId,

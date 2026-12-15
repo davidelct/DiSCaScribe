@@ -139,6 +139,9 @@ export interface RecallAnalysis {
 /** Capture processing for a recording; see Encounter.microphone_processing. */
 export type MicrophoneProcessing = "browser" | "raw"
 
+/** What a recording captured; see Encounter.capture_source. */
+export type CaptureSource = "room" | "online_call"
+
 export interface Encounter {
   id: string
   patient_name: string
@@ -219,6 +222,13 @@ export interface Encounter {
    * here so storage stays free of the pipeline packages.
    */
   microphone_processing?: MicrophoneProcessing
+  /**
+   * "room" is one microphone with everyone in front of it. "online_call" is a
+   * two-channel recording, microphone then call, whose speakers are told
+   * apart by channel; transcribing it again has to treat it the same way.
+   * Absent on uploads and on recordings from before online calls, all "room".
+   */
+  capture_source?: CaptureSource
   /** Archival state, when archiving is enabled (see /api/archive/note). */
   archive_status?: ArchiveStatus
   /** Per-consultation container id (Box folder id, or R2 key prefix). */

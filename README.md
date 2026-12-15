@@ -126,7 +126,7 @@ rm -rf node_modules pnpm-lock.yaml && pnpm install
 ## How It Works
 
 1. The browser records the encounter (or you upload an existing audio file). Audio is compressed in-browser before upload to stay under hosted request-size limits.
-2. **Deepgram** transcribes the audio with speaker diarization, separating each speaker's turns.
+2. **Deepgram** transcribes the audio with speaker diarization, separating each speaker's turns. For an online call (the "Online call" switch, Chrome or Edge only) the browser records the microphone and the call's audio as two channels, and the channel says who spoke.
 3. **Anthropic Claude** turns the transcript into a structured **SOAP** note (Subjective, Objective, Assessment, Plan).
 4. Encounters, transcripts, and notes are stored **encrypted (AES-GCM) in the browser's localStorage**. Audio is processed in memory and never persisted server-side.
 

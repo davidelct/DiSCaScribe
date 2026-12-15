@@ -27,6 +27,11 @@ export interface UserPreferences {
    */
   rawMicrophone?: boolean
   /**
+   * Whether a new recording is of an online call. Follows the last choice
+   * made in this browser, so a run of online consultations needs it once.
+   */
+  onlineCall?: boolean
+  /**
    * The rating scales a new stimulated-recall session starts on: numeric
    * (likelihood 0–10, support −10..+10, difficulty as text) or verbal
    * anchors. Follows the last choice made in this browser, so a run of

@@ -14,6 +14,7 @@ import { uploadPresigned } from "@vercel/blob/client"
 import { compressAudioFileToMp3 } from "@audio"
 import { HOSTED_REQUEST_BODY_LIMIT_BYTES, compressionTargetBytes, type UploadCapability } from "@transcription"
 import { debugLog, debugWarn } from "@storage"
+import type { CaptureSource } from "@storage/types"
 
 const CAPABILITY_PATH = "/api/transcription/blob"
 /** Above this the SDK splits the upload into parallel, retried parts. */
@@ -44,11 +45,20 @@ export async function fetchUploadCapability(baseUrl: string): Promise<UploadCapa
 /**
  * Compress a recording to 16 kHz mono MP3 at the best bitrate its upload path
  * allows: 64 kbps whenever the audio can be staged, squeezed to the request
- * limit otherwise. The original is returned if it cannot be decoded.
+ * limit otherwise. The original is returned if it cannot be decoded. An
+ * online call keeps its two channels, at twice the bitrate.
  */
-export async function compressForUpload(file: File, capability: UploadCapability, label: string): Promise<File> {
+export async function compressForUpload(
+  file: File,
+  capability: UploadCapability,
+  label: string,
+  captureSource?: CaptureSource,
+): Promise<File> {
   try {
-    const compressed = await compressAudioFileToMp3(file, { targetBytes: compressionTargetBytes(capability) })
+    const compressed = await compressAudioFileToMp3(file, {
+      targetBytes: compressionTargetBytes(capability),
+      channels: captureSource === "online_call" ? 2 : 1,
+    })
     debugLog(
       `[${label}] compressed recording: ${(file.size / 1e6).toFixed(1)}MB -> ` +
         `${(compressed.blob.size / 1e6).toFixed(2)}MB @ ${compressed.bitrateKbps}kbps` +

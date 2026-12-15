@@ -21,8 +21,9 @@ import { Button } from "@ui/lib/ui/button"
 import { Input } from "@ui/lib/ui/input"
 import { Label } from "@ui/lib/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui/lib/ui/select"
-import { MicTest, useEncounters } from "@ui"
-import { PATIENTS, formatNhsNumber, getPatient, getPreferences, patientFullName } from "@storage"
+import { MicTest, OnlineCallSwitch, startRecordingLabel, useEncounters } from "@ui"
+import { CallAudioError, requestCallAudio } from "@audio"
+import { PATIENTS, formatNhsNumber, getPatient, getPreferences, patientFullName, setPreferences } from "@storage"
 import type { Patient } from "@storage/types"
 import { setConsultationIntent, type ConsultationIntent } from "@/lib/consultation-intent"
 
@@ -41,7 +42,8 @@ export interface StartConsultationDialogProps {
   initialVisitReason?: string
   starting: boolean
   onCancel: () => void
-  onRecord: (patient: Patient | undefined, visitReason: string) => void
+  /** `callAudio` is there when the consultation is an online call. */
+  onRecord: (patient: Patient | undefined, visitReason: string, callAudio?: MediaStream) => void
   onUpload: (patient: Patient | undefined, visitReason: string, file: File) => void
 }
 
@@ -56,9 +58,34 @@ export function StartConsultationDialog({
   const [visitReason, setVisitReason] = useState(initialVisitReason)
   const [chosenPatientId, setChosenPatientId] = useState(UNREGISTERED)
   const [preferredDeviceId] = useState(() => getPreferences().preferredInputDeviceId || "")
+  const [onlineCall, setOnlineCall] = useState(() => Boolean(getPreferences().onlineCall))
+  const [sharing, setSharing] = useState(false)
+  const [shareError, setShareError] = useState("")
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const patient = fixedPatient ?? (chosenPatientId === UNREGISTERED ? undefined : getPatient(chosenPatientId))
+
+  const handleOnlineCallChange = (checked: boolean) => {
+    setOnlineCall(checked)
+    setShareError("")
+    void setPreferences({ onlineCall: checked })
+  }
+
+  const handleRecord = async () => {
+    if (!onlineCall) {
+      onRecord(patient, visitReason)
+      return
+    }
+    setShareError("")
+    setSharing(true)
+    try {
+      onRecord(patient, visitReason, await requestCallAudio())
+    } catch (error) {
+      setShareError(error instanceof CallAudioError ? error.message : "The call's audio could not be captured.")
+    } finally {
+      setSharing(false)
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-foreground/20 p-4 backdrop-blur-sm">
@@ -118,6 +145,13 @@ export function StartConsultationDialog({
             />
           </div>
 
+          <OnlineCallSwitch checked={onlineCall} onChange={handleOnlineCallChange} disabled={starting || sharing} />
+          {shareError && (
+            <p role="alert" className="text-sm text-destructive">
+              {shareError}
+            </p>
+          )}
+
           <div className="flex gap-3 pt-1">
             <Button
               variant="ghost"
@@ -128,12 +162,12 @@ export function StartConsultationDialog({
               Cancel
             </Button>
             <Button
-              onClick={() => onRecord(patient, visitReason)}
-              disabled={starting}
+              onClick={() => void handleRecord()}
+              disabled={starting || sharing}
               className="flex-[2] rounded-md bg-primary text-primary-foreground shadow-soft hover:bg-brand-strong"
             >
               <Mic className="mr-2 h-4 w-4" />
-              Start recording
+              {startRecordingLabel(onlineCall)}
             </Button>
           </div>
 

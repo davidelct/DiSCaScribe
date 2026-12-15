@@ -168,7 +168,7 @@ function PatientChartContent({ patientId }: { patientId: string }) {
           patient={patient}
           starting={starting}
           onCancel={() => setShowStartDialog(false)}
-          onRecord={(_, reason) => void launch(patient, reason, { action: "record" })}
+          onRecord={(_, reason, callAudio) => void launch(patient, reason, { action: "record", callAudio })}
           onUpload={(_, reason, file) => void launch(patient, reason, { action: "upload", file })}
         />
       )}

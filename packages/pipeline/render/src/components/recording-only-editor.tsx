@@ -4,11 +4,13 @@ import { useEffect, useRef, useState } from "react"
 import type { NoteVersion } from "@storage/types"
 import { clearNoteDraft, loadNoteDraft, noteVersionsOf, saveNoteDraft } from "@storage"
 import { Button } from "@ui/lib/ui/button"
+import { OnlineCallSwitch, startRecordingLabel } from "@ui"
 import { Textarea } from "@ui/lib/ui/textarea"
 import { FileCheck, Loader2, Mic, Upload } from "lucide-react"
 import { format } from "date-fns"
 import { cn } from "@ui/lib/utils"
 import { AudioPlayer } from "./audio-player"
+import { CallAudioNotice } from "./call-audio-notice"
 import { RecordingBar } from "./recording-bar"
 import { TestRequestsCard } from "./test-requests"
 import {
@@ -71,6 +73,9 @@ export function RecordingOnlyEditor({
   backLink,
   onStartRecording,
   onUploadRecording,
+  onlineCall,
+  onOnlineCallChange,
+  startError,
   onSaveTests,
 }: NoteEditorProps) {
   const approved = encounter.approval_status === "approved"
@@ -182,6 +187,9 @@ export function RecordingOnlyEditor({
       <Mic className="h-4 w-4 shrink-0 text-primary" />
       <span className="text-sm text-muted-foreground">Not recording</span>
       <div className="ml-auto flex items-center gap-2">
+        {onOnlineCallChange && (
+          <OnlineCallSwitch checked={Boolean(onlineCall)} onChange={onOnlineCallChange} className="mr-2" />
+        )}
         {onUploadRecording && (
           <>
             <input
@@ -211,7 +219,7 @@ export function RecordingOnlyEditor({
           className="h-9 shrink-0 rounded-full bg-primary px-4 text-primary-foreground shadow-soft hover:bg-brand-strong"
         >
           <Mic className="mr-2 h-3.5 w-3.5" />
-          Start recording
+          {startRecordingLabel(Boolean(onlineCall))}
         </Button>
       </div>
     </div>
@@ -274,6 +282,9 @@ export function RecordingOnlyEditor({
               onRetry={live.onRetryTranscription}
             />
           )}
+
+          {notStarted && startError && <CaptureErrorRow message={startError} />}
+          {recording && live.callAudio && <CallAudioNotice {...live.callAudio} />}
 
           {audioStrip}
 

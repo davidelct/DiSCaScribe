@@ -40,6 +40,7 @@ export function duplicateFields(source: Encounter): Partial<Encounter> {
     ...(source.recall_analysis ? { recall_analysis: source.recall_analysis } : {}),
     ...(source.recording_duration !== undefined ? { recording_duration: source.recording_duration } : {}),
     ...(source.microphone_processing ? { microphone_processing: source.microphone_processing } : {}),
+    ...(source.capture_source ? { capture_source: source.capture_source } : {}),
     // A copy of a copy points at the original, whose archive holds the recording.
     duplicated_from: source.duplicated_from ?? source.id,
   }
@@ -68,6 +69,7 @@ async function archiveCopy(copy: Encounter, sessionId: string): Promise<Partial<
           created_at: copy.created_at,
           recording_duration: copy.recording_duration,
           microphone_processing: copy.microphone_processing,
+          capture_source: copy.capture_source,
           mode: copy.mode ?? "scribed",
           duplicated_from: copy.duplicated_from,
         },

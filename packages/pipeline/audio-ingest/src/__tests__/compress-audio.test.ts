@@ -28,3 +28,10 @@ test("a larger finite target scales the bitrate with it", () => {
 test("unknown duration falls back to a middling bitrate", () => {
   assert.equal(chooseBitrateKbps(0), 32)
 })
+
+test("a two-channel call gets the per-channel cap on each side", () => {
+  assert.equal(chooseBitrateKbps(TWENTY_FIVE_MINUTES, Number.POSITIVE_INFINITY, 2), 128)
+  assert.equal(chooseBitrateKbps(0, undefined, 2), 64)
+  // The size budget covers both channels together.
+  assert.equal(chooseBitrateKbps(TWENTY_FIVE_MINUTES, DEFAULT_COMPRESSION_TARGET_BYTES, 2), 16)
+})

@@ -1,5 +1,6 @@
 export { ErrorBoundary } from "./components/error-boundary"
 export { MicTest } from "./components/mic-test"
+export { OnlineCallSwitch, startRecordingLabel, type OnlineCallSwitchProps } from "./components/online-call-switch"
 export { PermissionsDialog } from "./components/permissions-dialog"
 export { SettingsPanel, type SettingsPanelProps } from "./components/settings-panel"
 export { useEncounters } from "./hooks/use-encounters"

@@ -527,7 +527,7 @@ function CalendarContent() {
           initialVisitReason={consulting.detail || consulting.reason}
           starting={starting}
           onCancel={() => setConsulting(null)}
-          onRecord={(patient, reason) => void launch(patient, reason, { action: "record" })}
+          onRecord={(patient, reason, callAudio) => void launch(patient, reason, { action: "record", callAudio })}
           onUpload={(patient, reason, file) => void launch(patient, reason, { action: "upload", file })}
         />
       )}

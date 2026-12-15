@@ -18,8 +18,13 @@ import type { TranscriptWordSpan } from "../../../shared/src/transcript"
  * response at word level took speaker accuracy from 92.7% to 97.5% against a
  * hand-labelled reference; see formatDiarizedTranscript.
  *
+ * An online call arrives with one side per channel and needs no diarizer:
+ * `multichannel` transcribes the channels separately and the channel number
+ * becomes the speaker; see formatChannelTranscript.
+ *
  * Docs: https://developers.deepgram.com/reference/speech-to-text-api/listen
  *       https://developers.deepgram.com/docs/diarization
+ *       https://developers.deepgram.com/docs/multichannel
  */
 
 const DEFAULT_DEEPGRAM_URL = "https://api.deepgram.com/v1/listen"
@@ -39,12 +44,19 @@ const DEFAULT_DEEPGRAM_DIARIZE_MODEL = "v2"
  * answers ("Yeah.", "No.") carry punctuation and are left alone.
  */
 const SHORT_RUN_MAX_WORDS = 3
+/** A silence this long inside one channel is a place the other side may have spoken. */
+const CHANNEL_PAUSE_SECONDS = 0.8
 const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_MAX_RETRIES = 2
 
 export interface DeepgramTranscriberOptions {
   /** Render the transcript with `Speaker N:` labels, one line per speaker turn. */
   diarize?: boolean
+  /**
+   * The audio has one speaker per channel (an online call). Takes the place
+   * of diarization: `Speaker N:` is then channel N.
+   */
+  multichannel?: boolean
   /**
    * Deepgram diarizer version, sent as `diarize_model` ("v1", "v2", "latest").
    * Defaults to DEEPGRAM_DIARIZE_MODEL, else v2.
@@ -72,6 +84,9 @@ interface DeepgramWord {
   /** The word as it appears in the transcript once smart_format/punctuate ran. */
   punctuated_word?: string
   confidence?: number
+  /** Seconds from the start of the recording. */
+  start?: number
+  end?: number
   /** Speaker label for this word when diarization is on. */
   speaker?: number
   /** Deepgram's confidence in that label, pre-recorded audio only. */
@@ -241,6 +256,25 @@ function endsSentence(text: string): boolean {
   return /[.?!]["')\]]*$/.test(text)
 }
 
+/** The piece of `text` between two offsets, holding words `fromWord` up to `toWord`. */
+function slicePiece(
+  source: { text: string; words: DeepgramWord[]; positions: Array<WordPosition | null> },
+  speaker: number,
+  from: { offset: number; word: number },
+  to: { offset: number; word: number },
+): SpeakerPiece {
+  const words = source.words.slice(from.word, to.word)
+  return {
+    speaker,
+    text: source.text.slice(from.offset, to.offset).trimEnd(),
+    words,
+    positions: source.positions
+      .slice(from.word, to.word)
+      .map((position) => (position ? { start: position.start - from.offset, end: position.end - from.offset } : null)),
+    wordCount: words.length,
+  }
+}
+
 /**
  * Cut one utterance into pieces at word-level speaker changes.
  *
@@ -269,20 +303,13 @@ function cutUtterance(utterance: DeepgramUtterance): SpeakerPiece[] {
   let pendingSpeaker: number | null = null
 
   const close = (endOffset: number, endWord: number) => {
-    const pieceText = text.slice(pieceStart, endOffset).trimEnd()
-    const pieceWords = words.slice(pieceFirstWord, endWord)
-    const piecePositions = positions
-      .slice(pieceFirstWord, endWord)
-      .map((position) => (position ? { start: position.start - pieceStart, end: position.end - pieceStart } : null))
-    if (pieceText) {
-      pieces.push({
-        speaker: pieceSpeaker,
-        text: pieceText,
-        words: pieceWords,
-        positions: piecePositions,
-        wordCount: pieceWords.length,
-      })
-    }
+    const piece = slicePiece(
+      { text, words, positions },
+      pieceSpeaker,
+      { offset: pieceStart, word: pieceFirstWord },
+      { offset: endOffset, word: endWord },
+    )
+    if (piece.text) pieces.push(piece)
   }
 
   for (let index = 1; index < words.length; index += 1) {
@@ -317,6 +344,17 @@ function appendToRun(run: SpeakerRun, piece: SpeakerPiece): void {
   run.endsSentence = endsSentence(piece.text)
 }
 
+/** Join neighbouring pieces by the same speaker into one run. */
+function joinRuns(pieces: SpeakerPiece[]): SpeakerRun[] {
+  const runs: SpeakerRun[] = []
+  for (const piece of pieces) {
+    const last = runs[runs.length - 1]
+    if (last && last.speaker === piece.speaker) appendToRun(last, piece)
+    else runs.push({ speaker: piece.speaker, pieces: [piece], wordCount: piece.wordCount, endsSentence: endsSentence(piece.text) })
+  }
+  return runs
+}
+
 /**
  * Group pieces into speaker runs, folding diarizer jitter: a short run with no
  * sentence-ending punctuation, sandwiched between other speakers, belongs to
@@ -324,13 +362,7 @@ function appendToRun(run: SpeakerRun, piece: SpeakerPiece): void {
  * previous run already ended a sentence ("months. | Have you | ever…").
  */
 function groupIntoRuns(pieces: SpeakerPiece[]): SpeakerRun[] {
-  const runs: SpeakerRun[] = []
-  for (const piece of pieces) {
-    const last = runs[runs.length - 1]
-    if (last && last.speaker === piece.speaker) appendToRun(last, piece)
-    else runs.push({ speaker: piece.speaker, pieces: [piece], wordCount: piece.wordCount, endsSentence: endsSentence(piece.text) })
-  }
-
+  const runs = joinRuns(pieces)
   const smoothed: SpeakerRun[] = []
   runs.forEach((run, index) => {
     const previous = smoothed[smoothed.length - 1]
@@ -348,17 +380,13 @@ function groupIntoRuns(pieces: SpeakerPiece[]): SpeakerRun[] {
 }
 
 /**
- * Build a transcript with `Speaker N:` labels from Deepgram utterances, one
- * line per speaker turn, turns cut at word-level speaker changes.
+ * Write runs out as a transcript with `Speaker N:` labels, one line per run.
  *
  * Confidence spans are collected while the string is assembled — pieces and
  * rendered lines aren't 1:1, so offsets can't be reconstructed by re-parsing
  * the result afterwards.
  */
-function formatDiarizedTranscript(utterances: DeepgramUtterance[]): TranscriptWithSpans {
-  const pieces = utterances.flatMap(cutUtterance)
-  const runs = groupIntoRuns(pieces)
-
+function renderRuns(runs: SpeakerRun[]): TranscriptWithSpans {
   const spans: TranscriptWordSpan[] = []
   let text = ""
   for (const run of runs) {
@@ -375,7 +403,70 @@ function formatDiarizedTranscript(utterances: DeepgramUtterance[]): TranscriptWi
   return { text, spans }
 }
 
+/** Turns cut at word-level speaker changes, from a diarized one-channel recording. */
+function formatDiarizedTranscript(utterances: DeepgramUtterance[]): TranscriptWithSpans {
+  return renderRuns(groupIntoRuns(utterances.flatMap(cutUtterance)))
+}
+
+/** A piece of one channel, with when it was said. */
+interface TimedPiece {
+  startSeconds: number
+  piece: SpeakerPiece
+}
+
+/**
+ * Cut one channel's transcript after every sentence and at every pause: the
+ * places where the other side's words can be slotted in.
+ */
+function cutChannel(alternative: DeepgramAlternative | undefined, channel: number): TimedPiece[] {
+  const text = alternative?.transcript?.trim() ?? ""
+  if (!text) return []
+  const words = alternative?.words ?? []
+  const source = { text, words, positions: locateWords(text, words) }
+
+  const pieces: TimedPiece[] = []
+  let from = { offset: 0, word: 0 }
+  let cutDue = false
+  const close = (to: { offset: number; word: number }) => {
+    const piece = slicePiece(source, channel, from, to)
+    if (piece.text) pieces.push({ startSeconds: words[from.word]?.start ?? 0, piece })
+    from = to
+    cutDue = false
+  }
+
+  for (let index = 1; index < words.length; index += 1) {
+    const previous = words[index - 1]
+    const pause = (words[index].start ?? 0) - (previous.end ?? Number.POSITIVE_INFINITY)
+    if (endsSentence(previous.punctuated_word ?? "") || pause >= CHANNEL_PAUSE_SECONDS) cutDue = true
+    // As in cutUtterance, a word that could not be located cannot host a cut.
+    const position = source.positions[index]
+    if (cutDue && position) close({ offset: position.start, word: index })
+  }
+  close({ offset: text.length, word: words.length })
+  return pieces
+}
+
+/**
+ * Build the transcript of an online call, one side per channel.
+ *
+ * Each channel comes back as its own complete transcript, so the two are cut
+ * into sentences and put in the order they were begun. When the sides talk
+ * over each other the sentence already under way is finished first: an
+ * "mm-hm" never splits the sentence it was said over. No jitter folding here;
+ * the channel is certain, so a short aside really is the other side.
+ */
+function formatChannelTranscript(channels: Array<{ alternatives?: DeepgramAlternative[] }>): TranscriptWithSpans {
+  const pieces = channels
+    .flatMap((channel, index) => cutChannel(channel.alternatives?.[0], index))
+    .sort((a, b) => a.startSeconds - b.startSeconds)
+  return renderRuns(joinRuns(pieces.map(({ piece }) => piece)))
+}
+
 function extractTranscript(result: DeepgramResponse, diarize: boolean): TranscriptWithSpans {
+  // Only a multichannel request is answered with more than one channel.
+  const channels = result.results?.channels ?? []
+  if (channels.length > 1) return formatChannelTranscript(channels)
+
   const utterances = result.results?.utterances
   if (diarize && utterances && utterances.length > 0) {
     const diarized = formatDiarizedTranscript(utterances)
@@ -445,7 +536,10 @@ async function requestDeepgram(
   }
   url.searchParams.set("smart_format", "true")
   url.searchParams.set("punctuate", "true")
-  if (diarize) {
+  if (options?.multichannel) {
+    url.searchParams.set("multichannel", "true")
+    url.searchParams.set("utterances", "true")
+  } else if (diarize) {
     // `diarize_model` both turns diarization on and pins the diarizer. The
     // older `diarize=true` flag is deprecated and always routes to the v1
     // diarizer, and Deepgram rejects a request that carries both.

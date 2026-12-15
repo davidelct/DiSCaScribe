@@ -118,9 +118,21 @@ export class SampleBuffer {
   }
 }
 
-export function createWavBlob(samples: Float32Array, sampleRate: number): Blob {
+/** Weave two equally long channels into one L,R,L,R… buffer, as WAV stores them. */
+export function interleave(left: Float32Array, right: Float32Array): Float32Array {
+  const frames = Math.min(left.length, right.length)
+  const out = new Float32Array(frames * 2)
+  for (let i = 0; i < frames; i++) {
+    out[i * 2] = left[i]
+    out[i * 2 + 1] = right[i]
+  }
+  return out
+}
+
+/** 16-bit PCM WAV. With two channels, `samples` is interleaved. */
+export function createWavBlob(samples: Float32Array, sampleRate: number, channels: 1 | 2 = 1): Blob {
   const bytesPerSample = 2
-  const blockAlign = bytesPerSample
+  const blockAlign = bytesPerSample * channels
   const byteRate = sampleRate * blockAlign
   const dataSize = samples.length * bytesPerSample
   const buffer = new ArrayBuffer(44 + dataSize)
@@ -138,7 +150,7 @@ export function createWavBlob(samples: Float32Array, sampleRate: number): Blob {
   writeString(12, "fmt ")
   view.setUint32(16, 16, true)
   view.setUint16(20, 1, true)
-  view.setUint16(22, 1, true)
+  view.setUint16(22, channels, true)
   view.setUint32(24, sampleRate, true)
   view.setUint32(28, byteRate, true)
   view.setUint16(32, blockAlign, true)

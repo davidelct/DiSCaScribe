@@ -70,6 +70,10 @@ export async function POST(req: NextRequest) {
       typeof formData.get("keyterms") === "string" ? String(formData.get("keyterms")) : "",
     )
 
+    // An online call is recorded with one side per channel, and the channel
+    // then says who spoke; anything else has its speakers told apart by voice.
+    const onlineCall = formData.get("capture_source") === "online_call"
+
     if (typeof sessionId !== "string" || (!(file instanceof Blob) && !blobUrl)) {
       return jsonError(400, "validation_error", "Missing session_id or audio (file or blob_url)", false)
     }
@@ -112,6 +116,7 @@ export async function POST(req: NextRequest) {
       const startedAtMs = Date.now()
       const detail = await transcribeWithResolvedProviderDetailed(buffer, filename, resolvedProvider, {
         diarize: true,
+        multichannel: onlineCall,
         contentType,
         apiKey: keys.apiKey,
         keyterms,
@@ -160,6 +165,7 @@ export async function POST(req: NextRequest) {
         metadata: {
           source: "file_upload",
           audio_source: blobUrl ? "blob" : "request",
+          online_call: onlineCall,
           file_size_bytes: buffer.byteLength,
           content_type: contentType,
           transcription_provider: resolvedProvider.provider,

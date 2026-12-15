@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { PipelineStageError, type PipelineError } from "../../../shared/src/error"
 import { toAudioIngestError } from "../errors"
+import { CALL_CHANNEL, MICROPHONE_CHANNEL, type CallAudioStatus } from "./call-audio"
 import { buildMicrophoneConstraints, type MicrophoneProcessing } from "./capture-constraints"
 import {
   DEFAULT_OVERLAP_MS,
@@ -14,6 +15,7 @@ import {
   createFinalSegmentFromRemaining,
   createWavBlob,
   drainSegments,
+  interleave,
 } from "./audio-processing"
 
 export interface RecordedSegment {
@@ -45,14 +47,28 @@ interface UseAudioRecorderOptions {
   emitSegments?: boolean
 }
 
+/** A call channel that never gets above this peak has nothing on it. */
+const CALL_AUDIBLE_PEAK = 0.01
+
 interface UseAudioRecorderReturn {
   isRecording: boolean
   isPaused: boolean
   duration: number
-  startRecording: () => Promise<void>
+  /**
+   * Start capturing. With the stream of an online call (see call-audio.ts)
+   * the recording has two channels, microphone then call, and the microphone
+   * always gets the browser's processing: it is one voice on a call, which is
+   * what that processing is for, and echo cancellation keeps the far side out.
+   * The recorder owns the stream from here and stops it when it finishes.
+   */
+  startRecording: (callAudio?: MediaStream) => Promise<void>
   stopRecording: () => Promise<Blob | null>
   pauseRecording: () => void
   resumeRecording: () => void
+  /** State of the far side of an online call; null when recording the room. */
+  callAudioStatus: CallAudioStatus | null
+  /** Put a newly shared stream in place of the call audio, mid-recording. */
+  replaceCallAudio: (callAudio: MediaStream) => void
   error: PipelineError | null
   errorCode: string | null
   /** Live Web Audio analyser tapping the mic input for visualisation; null while not recording. */
@@ -75,7 +91,15 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
   const [errorCode, setErrorCode] = useState<string | null>(null)
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null)
 
+  const [callAudioStatus, setCallAudioStatus] = useState<CallAudioStatus | null>(null)
+
   const micStreamRef = useRef<MediaStream | null>(null)
+  const callStreamRef = useRef<MediaStream | null>(null)
+  const callSourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
+  /** Where the call audio enters the graph; non-null for the whole of a two-channel recording. */
+  const callInputRef = useRef<GainNode | null>(null)
+  const callResamplerRef = useRef<StreamingResampler | null>(null)
+  const callHeardRef = useRef(false)
   const audioContextRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<AudioWorkletNode | ScriptProcessorNode | null>(null)
   const resamplerRef = useRef<StreamingResampler | null>(null)
@@ -125,6 +149,38 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     micStreamRef.current?.getTracks().forEach((track) => track.stop())
     micStreamRef.current = null
     resamplerRef.current = null
+
+    callStreamRef.current?.getTracks().forEach((track) => track.stop())
+    callStreamRef.current = null
+    callSourceRef.current = null
+    callInputRef.current = null
+    callResamplerRef.current = null
+    setCallAudioStatus(null)
+  }, [])
+
+  const connectCallAudio = useCallback((stream: MediaStream) => {
+    const audioContext = audioContextRef.current
+    const callInput = callInputRef.current
+    if (!audioContext || !callInput) {
+      stream.getTracks().forEach((track) => track.stop())
+      return
+    }
+    callSourceRef.current?.disconnect()
+    callStreamRef.current?.getTracks().forEach((track) => track.stop())
+    callStreamRef.current = stream
+
+    const source = audioContext.createMediaStreamSource(stream)
+    source.connect(callInput)
+    callSourceRef.current = source
+
+    callHeardRef.current = false
+    const track = stream.getAudioTracks()[0]
+    setCallAudioStatus(track.readyState === "live" ? "waiting" : "lost")
+    // Fires when the user stops sharing or the shared tab closes, not when we
+    // stop the track ourselves.
+    track.addEventListener("ended", () => {
+      if (callStreamRef.current === stream) setCallAudioStatus("lost")
+    })
   }, [])
 
   const emitSegment = useCallback(
@@ -153,13 +209,29 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
   }, [emitSegment, overlapSamples, segmentSamples])
 
   const handleSamples = useCallback(
-    (chunk: Float32Array) => {
+    (channels: Float32Array[]) => {
       if (pausedRef.current || !isRecordingRef.current) {
         return
       }
       const resampler = resamplerRef.current
       if (!resampler) return
-      const resampled = resampler.process(chunk)
+      const resampled = resampler.process(channels[MICROPHONE_CHANNEL])
+
+      const callResampler = callResamplerRef.current
+      if (callResampler) {
+        // Both resamplers are fed blocks of the same length, so the channels
+        // stay sample-aligned. There is no live preview of a two-channel
+        // recording: segments are mono.
+        const call = channels[CALL_CHANNEL] ?? new Float32Array(channels[MICROPHONE_CHANNEL].length)
+        if (!callHeardRef.current && call.some((sample) => Math.abs(sample) > CALL_AUDIBLE_PEAK)) {
+          callHeardRef.current = true
+          setCallAudioStatus("heard")
+        }
+        const resampledCall = callResampler.process(call)
+        if (resampled.length > 0) allSamplesRef.current.push(interleave(resampled, resampledCall))
+        return
+      }
+
       if (resampled.length === 0) return
       // Always accumulate the full recording for the final pass.
       allSamplesRef.current.push(resampled)
@@ -172,11 +244,15 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     [processSegments],
   )
 
-  const setupProcessor = useCallback(async (audioContext: AudioContext, sourceNode: AudioNode) => {
+  const setupProcessor = useCallback(async (audioContext: AudioContext, sourceNode: AudioNode, channelCount: 1 | 2) => {
     try {
       await audioContext.audioWorklet.addModule("/worklets/pcm-processor.js")
-      const node = new AudioWorkletNode(audioContext, "pcm-processor")
-      node.port.onmessage = (event: MessageEvent<Float32Array>) => handleSamples(event.data)
+      const node = new AudioWorkletNode(audioContext, "pcm-processor", {
+        channelCount,
+        channelCountMode: "explicit",
+        channelInterpretation: channelCount === 2 ? "discrete" : "speakers",
+      })
+      node.port.onmessage = (event: MessageEvent<Float32Array[]>) => handleSamples(event.data)
       const gain = audioContext.createGain()
       gain.gain.value = 0
       sourceNode.connect(node)
@@ -185,12 +261,9 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
       processorRef.current = node
     } catch (error) {
       console.warn("AudioWorklet unavailable, falling back to ScriptProcessor", error)
-      const scriptNode = audioContext.createScriptProcessor(4096, 1, 1)
+      const scriptNode = audioContext.createScriptProcessor(4096, channelCount, 1)
       scriptNode.onaudioprocess = (event) => {
-        const input = event.inputBuffer.getChannelData(0)
-        const copy = new Float32Array(input.length)
-        copy.set(input)
-        handleSamples(copy)
+        handleSamples(Array.from({ length: channelCount }, (_, index) => event.inputBuffer.getChannelData(index).slice()))
       }
       sourceNode.connect(scriptNode)
       scriptNode.connect(audioContext.destination)
@@ -198,8 +271,10 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     }
   }, [handleSamples])
 
-  const startRecording = useCallback(async () => {
+  const startRecording = useCallback(async (callAudio?: MediaStream) => {
     try {
+      // Held from the start so a failure below also ends the share.
+      callStreamRef.current = callAudio ?? null
       setError(null)
       setErrorCode(null)
       setDuration(0)
@@ -207,7 +282,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
       allSamplesRef.current = []
       seqRef.current = 0
 
-      const buildAudioConstraints = (deviceId?: string) => buildMicrophoneConstraints(microphoneProcessing, deviceId)
+      const buildAudioConstraints = (deviceId?: string) => buildMicrophoneConstraints(callAudio ? "browser" : microphoneProcessing, deviceId)
 
       let microphoneStream: MediaStream
       try {
@@ -252,7 +327,26 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
       micSource.connect(liveAnalyser)
       setAnalyser(liveAnalyser)
 
-      await setupProcessor(audioContext, mixNode)
+      if (callAudio) {
+        callResamplerRef.current = new StreamingResampler(audioContext.sampleRate, TARGET_SAMPLE_RATE)
+        // Meeting audio arrives in stereo; the explicit count mixes it to one
+        // channel before it takes its place beside the microphone.
+        const callInput = audioContext.createGain()
+        callInput.channelCount = 1
+        callInput.channelCountMode = "explicit"
+        callInputRef.current = callInput
+        const merger = audioContext.createChannelMerger(2)
+        mixNode.channelCount = 1
+        mixNode.channelCountMode = "explicit"
+        mixNode.connect(merger, 0, MICROPHONE_CHANNEL)
+        callInput.connect(merger, 0, CALL_CHANNEL)
+        callInput.connect(liveAnalyser)
+        callStreamRef.current = null
+        connectCallAudio(callAudio)
+        await setupProcessor(audioContext, merger, 2)
+      } else {
+        await setupProcessor(audioContext, mixNode, 1)
+      }
 
       setIsRecording(true)
       isRecordingRef.current = true
@@ -271,7 +365,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
         pipelineError.details,
       )
     }
-  }, [cleanupAudio, microphoneProcessing, preferredInputDeviceId, setupProcessor, startTimer])
+  }, [cleanupAudio, connectCallAudio, microphoneProcessing, preferredInputDeviceId, setupProcessor, startTimer])
 
   const finalizeRecording = useCallback(async (): Promise<Blob | null> => {
     try {
@@ -295,7 +389,7 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
         merged.set(chunk, offset)
         offset += chunk.length
       }
-      return createWavBlob(merged, TARGET_SAMPLE_RATE)
+      return createWavBlob(merged, TARGET_SAMPLE_RATE, callResamplerRef.current ? 2 : 1)
     } catch (err) {
       console.error("Failed to finalize recording", err)
       const pipelineError = toAudioIngestError(err, "processing_error")
@@ -354,6 +448,8 @@ export function useAudioRecorder(options: UseAudioRecorderOptions = {}): UseAudi
     stopRecording,
     pauseRecording,
     resumeRecording,
+    callAudioStatus,
+    replaceCallAudio: connectCallAudio,
     error,
     errorCode,
     analyser,

@@ -15,9 +15,19 @@
 
 import { debugWarn, getEncounterAudio, saveEncounterAudio } from "@storage"
 
-export type ConsultationIntent = { action: "record" } | { action: "upload"; file: File }
+/**
+ * `callAudio` is the shared audio of an online call, asked for by the dialog
+ * because the browser only shows its sharing prompt from a click.
+ */
+export type ConsultationIntent = { action: "record"; callAudio?: MediaStream } | { action: "upload"; file: File }
 
-/** What sessionStorage holds: the file itself lives in the audio store. */
+/**
+ * What sessionStorage holds: the file itself lives in the audio store. A
+ * recording of an online call is not stored at all: its stream dies with the
+ * page, and starting without it would record half the consultation, so after
+ * a full load the workspace shows its ready state and the clinician starts
+ * from there.
+ */
 type StoredIntent = { action: "record" } | { action: "upload"; fileName: string; fileType: string }
 
 const intents = new Map<string, ConsultationIntent>()
@@ -59,7 +69,7 @@ function clearStored(encounterId: string): void {
 export async function setConsultationIntent(encounterId: string, intent: ConsultationIntent): Promise<void> {
   intents.set(encounterId, intent)
   if (intent.action === "record") {
-    writeStored(encounterId, { action: "record" })
+    if (!intent.callAudio) writeStored(encounterId, { action: "record" })
     return
   }
   try {

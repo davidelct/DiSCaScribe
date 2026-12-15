@@ -20,6 +20,8 @@ export interface ResolvedTranscriptionProvider {
 /** Per-request transcription options (Deepgram supports diarization). */
 export interface TranscriptionRequestOptions {
   diarize?: boolean
+  /** One speaker per channel (an online call); takes the place of diarization. */
+  multichannel?: boolean
   /** MIME type of the audio bytes, used for non-WAV uploads (e.g. mp3/m4a). */
   contentType?: string
   /** Caller-supplied Deepgram key (BYOK sessions); falls back to the env key. */
@@ -47,6 +49,7 @@ export async function transcribeWithResolvedProvider(
   return transcribeWithDeepgram(buffer, filename, {
     model: resolved.model,
     diarize: options.diarize,
+    multichannel: options.multichannel,
     contentType: options.contentType,
     apiKey: options.apiKey,
     keyterms: options.keyterms,
@@ -75,6 +78,7 @@ export async function transcribeWithResolvedProviderDetailed(
   return transcribeWithDeepgramDetailed(buffer, filename, {
     model: resolved.model,
     diarize: options.diarize,
+    multichannel: options.multichannel,
     contentType: options.contentType,
     apiKey: options.apiKey,
     keyterms: options.keyterms,

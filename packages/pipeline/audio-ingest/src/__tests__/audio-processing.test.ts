@@ -7,6 +7,7 @@ import {
   createFinalSegmentFromRemaining,
   createWavBlob,
   drainSegments,
+  interleave,
 } from "../capture/audio-processing.js"
 import { toAudioIngestError } from "../errors.js"
 
@@ -99,4 +100,18 @@ test("audio-ingest normalizes recorder failures to shared pipeline error shape",
   assert.equal(error.code, "capture_error")
   assert.equal(error.message, "Microphone denied")
   assert.equal(error.recoverable, true)
+})
+
+test("createWavBlob writes a call's two sides as interleaved stereo", async () => {
+  const microphone = Float32Array.from([0.5, 0, 0.5])
+  const call = Float32Array.from([0, -0.5, 0])
+  const blob = createWavBlob(interleave(microphone, call), 16000, 2)
+  const view = new DataView(await blob.arrayBuffer())
+
+  assert.equal(view.getUint16(22, true), 2, "channels")
+  assert.equal(view.getUint32(28, true), 64000, "byte rate")
+  assert.equal(view.getUint16(32, true), 4, "block align")
+  assert.equal(view.getUint32(40, true), 12, "data size")
+  const samples = Array.from({ length: 6 }, (_, i) => view.getInt16(44 + i * 2, true))
+  assert.deepEqual(samples, [16383, 0, 0, -16384, 16383, 0])
 })

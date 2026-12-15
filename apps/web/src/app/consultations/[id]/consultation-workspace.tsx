@@ -28,6 +28,7 @@ import {
   type PipelineError,
 } from "@pipeline-errors"
 import type {
+  CaptureSource,
   Encounter,
   EncounterMode,
   MicrophoneProcessing,
@@ -36,10 +37,16 @@ import type {
   ImagingRequestForm,
   TranscriptWordSpan,
 } from "@storage/types"
-import { ErrorBoundary, PermissionsDialog, useEncounters, useHttpsWarning } from "@ui"
+import { ErrorBoundary, OnlineCallSwitch, PermissionsDialog, startRecordingLabel, useEncounters, useHttpsWarning } from "@ui"
 import { Button } from "@ui/lib/ui/button"
 import { NoteEditor } from "@note-rendering"
-import { useAudioRecorder, type RecordedSegment, warmupMicrophonePermission } from "@audio"
+import {
+  CallAudioError,
+  requestCallAudio,
+  useAudioRecorder,
+  type RecordedSegment,
+  warmupMicrophonePermission,
+} from "@audio"
 import { formatKeyterms, resolveKeyterms, useSegmentUpload, type UploadCapability, type UploadError } from "@transcription"
 import { detectRecallExchanges, generateClinicalNote } from "@/app/actions"
 import { peekConsultationIntent, takeConsultationIntent } from "@/lib/consultation-intent"
@@ -55,6 +62,7 @@ import {
   noteVersionsOf,
   getPatient,
   getPreferences,
+  setPreferences,
   debugLog,
   debugLogPHI,
   debugError,
@@ -100,6 +108,8 @@ interface ArchivePayload {
     recording_duration?: number
     /** How the microphone was captured, when the audio was recorded in the app. */
     microphone_processing?: MicrophoneProcessing
+    /** Whether the recording is of the room or of an online call. */
+    capture_source?: CaptureSource
     mode: EncounterMode
   }
   /** Omitted for consultations that have no note yet. */
@@ -171,9 +181,16 @@ async function requestTestArchive(
  * straight away and its recording strip starts the capture.
  */
 function ReadyPanel({
+  onlineCall,
+  onOnlineCallChange,
+  startError,
   onRecord,
   onUpload,
 }: {
+  onlineCall: boolean
+  onOnlineCallChange: (onlineCall: boolean) => void
+  /** Why the last attempt to start recording did not. */
+  startError: string
   onRecord: () => void
   onUpload: (file: File) => void
 }) {
@@ -189,12 +206,18 @@ function ReadyPanel({
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
           The consultation is recorded and transcribed, and the scribe drafts the clinical note for your review.
         </p>
+        <OnlineCallSwitch checked={onlineCall} onChange={onOnlineCallChange} className="mt-6" />
+        {startError && (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            {startError}
+          </p>
+        )}
         <Button
           onClick={onRecord}
-          className="mt-6 w-full rounded-full bg-primary py-5 text-primary-foreground shadow-soft hover:bg-brand-strong"
+          className="mt-4 w-full rounded-full bg-primary py-5 text-primary-foreground shadow-soft hover:bg-brand-strong"
         >
           <Mic className="mr-2 h-4 w-4" />
-          Start recording
+          {startRecordingLabel(onlineCall)}
         </Button>
         <div className="my-5 flex items-center gap-3">
           <div className="h-px flex-1 bg-border" />
@@ -251,6 +274,8 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
   const [showPermissionsDialog, setShowPermissionsDialog] = useState(false)
   const [preferredInputDeviceId, setPreferredInputDeviceId] = useState("")
   const [microphoneProcessing, setMicrophoneProcessing] = useState<MicrophoneProcessing>("browser")
+  const [onlineCall, setOnlineCall] = useState(false)
+  const [startError, setStartError] = useState("")
   const [micPermissionStatus, setMicPermissionStatus] = useState("unknown")
   // Written by every failure path for parity with the old flow's diagnostics;
   // the settings dialog (top bar) surfaces its own readiness state instead.
@@ -261,6 +286,13 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     const prefs = getPreferences()
     setPreferredInputDeviceId(prefs.preferredInputDeviceId || "")
     setMicrophoneProcessing(prefs.rawMicrophone ? "raw" : "browser")
+    setOnlineCall(Boolean(prefs.onlineCall))
+  }, [])
+
+  const handleOnlineCallChange = useCallback((checked: boolean) => {
+    setOnlineCall(checked)
+    setStartError("")
+    void setPreferences({ onlineCall: checked })
   }, [])
 
   // Surface the consultation's capture mode on <html> so the stylesheet flips
@@ -389,6 +421,8 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     stopRecording,
     pauseRecording,
     resumeRecording,
+    callAudioStatus,
+    replaceCallAudio,
     error: recordingError,
     analyser,
   } = useAudioRecorder({
@@ -496,6 +530,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
               created_at: enc.created_at,
               recording_duration: enc.recording_duration,
               microphone_processing: enc.microphone_processing,
+              capture_source: enc.capture_source,
               mode: enc.mode ?? "scribed",
             },
             note,
@@ -789,11 +824,20 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     [resetQueue],
   )
 
-  const handleStartRecording = async () => {
-    if (!encounter) return
+  /**
+   * Record the room, or with `callAudio` an online call. The stream has to
+   * have been asked for already, straight from the click that led here.
+   */
+  const handleStartRecording = async (callAudio?: MediaStream) => {
+    const releaseCall = () => callAudio?.getTracks().forEach((track) => track.stop())
+    if (!encounter) {
+      releaseCall()
+      return
+    }
     try {
       const micReady = await runMicReadinessCheck(true)
       if (!micReady) {
+        releaseCall()
         return
       }
       cleanupSession()
@@ -813,16 +857,19 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         // Drop any prior spans with the transcript they indexed into.
         transcript_confidence: [],
         // Which capture the recording used, so recordings can be compared.
-        microphone_processing: microphoneProcessing,
+        // A call always has the browser's processing (see useAudioRecorder).
+        microphone_processing: callAudio ? "browser" : microphoneProcessing,
+        capture_source: callAudio ? "online_call" : "room",
       })
 
       // Optimistically flip to recording immediately for responsive UI.
       setLive("recording")
       setTranscriptionStatus("in-progress")
       setWorkflowError(null)
-      await startRecording()
+      await startRecording(callAudio)
     } catch (err) {
       debugError("Failed to start recording:", err)
+      releaseCall()
       const message = err instanceof Error ? err.message.toLowerCase() : ""
       if (message.includes("denied") || message.includes("permission")) {
         setLastFailureCode("MIC_PERMISSION_DENIED")
@@ -843,10 +890,40 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     }
   }
 
+  /** The start button: an online call asks for its audio first, while the click still counts. */
+  const handleRecordClick = async () => {
+    setStartError("")
+    if (!onlineCall) return handleStartRecording()
+    let callAudio: MediaStream
+    try {
+      callAudio = await requestCallAudio()
+    } catch (error) {
+      setStartError(error instanceof CallAudioError ? error.message : "The call's audio could not be captured.")
+      return
+    }
+    await handleStartRecording(callAudio)
+  }
+
+  /** Mid-recording, after the share ended or was the wrong one. Declining changes nothing. */
+  const handleShareCallAgain = async () => {
+    try {
+      replaceCallAudio(await requestCallAudio())
+    } catch (error) {
+      debugWarn("The call was not shared again", error)
+    }
+  }
+
   const uploadFinalRecording = useCallback(
-    async (activeSessionId: string, blob: Blob, encId: string, createdAt: string, attempt = 1): Promise<void> => {
+    async (
+      activeSessionId: string,
+      blob: Blob,
+      encId: string,
+      createdAt: string,
+      captureSource: CaptureSource | undefined,
+      attempt = 1,
+    ): Promise<void> => {
       try {
-        // Recordings are raw 16 kHz mono WAV (~1.9 MB/min). Compress to MP3 at the
+        // Recordings are raw 16 kHz WAV (~1.9 MB/min, twice that for a call). Compress to MP3 at the
         // best bitrate the upload path allows: 64 kbps when the audio can be staged
         // in the Blob store, squeezed to the request-body limit otherwise. The raw
         // WAV goes only if compression itself fails.
@@ -856,6 +933,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
           new File([blob], `${activeSessionId}-full.wav`, { type: blob.type || "audio/wav" }),
           capability,
           "final",
+          captureSource,
         )
 
         // Keep a local copy so the clinician can listen back later. Best-effort.
@@ -871,6 +949,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         // transcript) under the same per-consult container the note upload uses.
         if (encId) formData.append("encounter_id", encId)
         if (createdAt) formData.append("created_at", createdAt)
+        if (captureSource) formData.append("capture_source", captureSource)
         // Keyterm vocabulary is a client-side setting, so it rides with the
         // request rather than being read from server config.
         formData.append("keyterms", formatKeyterms(resolveKeyterms(getPreferences().keytermsOverride)))
@@ -886,7 +965,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
           const retryable = response.status === 429 || response.status >= 500
           if (retryable && attempt < 3) {
             await new Promise((resolve) => setTimeout(resolve, 250 * attempt))
-            return uploadFinalRecording(activeSessionId, blob, encId, createdAt, attempt + 1)
+            return uploadFinalRecording(activeSessionId, blob, encId, createdAt, captureSource, attempt + 1)
           }
           let serverError: unknown = null
           try {
@@ -919,7 +998,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
       } catch (error) {
         if (attempt < 3) {
           await new Promise((resolve) => setTimeout(resolve, 250 * attempt))
-          return uploadFinalRecording(activeSessionId, blob, encId, createdAt, attempt + 1)
+          return uploadFinalRecording(activeSessionId, blob, encId, createdAt, captureSource, attempt + 1)
         }
         debugError("Failed to upload final recording:", error)
         setTranscriptionErrorMessage((previous) => previous || "Transcription failed. Please retry.")
@@ -941,6 +1020,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
       capability: UploadCapability,
       encId: string,
       createdAt: string,
+      captureSource: CaptureSource | undefined,
     ): Promise<void> => {
       // Keep a local copy for later playback (best-effort).
       if (encId) {
@@ -960,6 +1040,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
           appendAudioSource(formData, source)
           if (encId) formData.append("encounter_id", encId)
           if (createdAt) formData.append("created_at", createdAt)
+          if (captureSource) formData.append("capture_source", captureSource)
           formData.append("keyterms", formatKeyterms(resolveKeyterms(getPreferences().keytermsOverride)))
           // BYOK sessions supply their own Deepgram key with each request.
           const byokKeys = await loadByokApiKeys()
@@ -1028,7 +1109,8 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     [applyFinalFromResponse],
   )
 
-  const handleUploadRecording = async (file: File) => {
+  /** `captureSource` is given when the file is a recording this app made. */
+  const handleUploadRecording = async (file: File, captureSource?: CaptureSource) => {
     if (!encounter) return
     try {
       cleanupSession()
@@ -1050,15 +1132,16 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         transcript_text: "",
         // Drop any prior spans with the transcript they indexed into.
         transcript_confidence: [],
+        capture_source: captureSource,
       })
       setLive("processing")
 
       // Compress in the browser (16 kHz mono MP3) at the best bitrate the upload
       // path allows; the original goes only if it cannot be decoded.
       const capability = await fetchUploadCapability(apiBaseUrlRef.current)
-      const uploadFile = await compressForUpload(file, capability, "upload")
+      const uploadFile = await compressForUpload(file, capability, "upload", captureSource)
 
-      await uploadAudioFile(session, uploadFile, capability, encounter.id, encounter.created_at)
+      await uploadAudioFile(session, uploadFile, capability, encounter.id, encounter.created_at, captureSource)
     } catch (err) {
       debugError("Failed to upload recording:", err)
       setTranscriptionErrorMessage((previous) => previous || "Failed to transcribe the uploaded file.")
@@ -1086,7 +1169,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
         return
       }
       if (intent.action === "record") {
-        void handleStartRecording()
+        void handleStartRecording(intent.callAudio)
       } else {
         void handleUploadRecording(intent.file)
       }
@@ -1125,7 +1208,13 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
 
     const activeSessionId = sessionIdRef.current
     if (activeSessionId) {
-      void uploadFinalRecording(activeSessionId, audioBlob, encounter.id, encounter.created_at)
+      void uploadFinalRecording(
+        activeSessionId,
+        audioBlob,
+        encounter.id,
+        encounter.created_at,
+        encounter.capture_source,
+      )
     } else {
       debugError("Missing session identifier for final upload")
       setTranscriptionErrorMessage("Missing session identifier for transcription.")
@@ -1149,6 +1238,7 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     const extension = blob.type.includes("mpeg") ? "mp3" : "wav"
     await handleUploadRecording(
       new File([blob], `${encounter.id}-recording.${extension}`, { type: blob.type || "audio/wav" }),
+      encounter.capture_source,
     )
   }
 
@@ -1164,7 +1254,13 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
     setTranscriptionStatus("in-progress")
     setWorkflowError(null)
     try {
-      await uploadFinalRecording(activeSessionId, blob, encounter.id, encounter.created_at)
+      await uploadFinalRecording(
+        activeSessionId,
+        blob,
+        encounter.id,
+        encounter.created_at,
+        encounter.capture_source,
+      )
     } catch {
       // handled in uploadFinalRecording
     }
@@ -1302,6 +1398,9 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
           onStop: handleStopRecording,
           onPause: pauseRecording,
           onResume: resumeRecording,
+          callAudio: callAudioStatus
+            ? { status: callAudioStatus, onShareAgain: () => void handleShareCallAgain() }
+            : undefined,
         }
       : live === "processing"
         ? {
@@ -1347,7 +1446,10 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
               </Link>
             </div>
             <ReadyPanel
-              onRecord={() => void handleStartRecording()}
+              onlineCall={onlineCall}
+              onOnlineCallChange={handleOnlineCallChange}
+              startError={startError}
+              onRecord={() => void handleRecordClick()}
               onUpload={(file) => void handleUploadRecording(file)}
             />
           </>
@@ -1360,7 +1462,10 @@ function ConsultationWorkspaceContent({ encounterId }: { encounterId: string }) 
             onSaveTests={(requests, clinicalIndication, imagingForm) =>
               void handleSaveTests(requests, clinicalIndication, imagingForm)
             }
-            onStartRecording={() => void handleStartRecording()}
+            onStartRecording={() => void handleRecordClick()}
+            onlineCall={onlineCall}
+            onOnlineCallChange={handleOnlineCallChange}
+            startError={startError}
             onUploadRecording={(file) => void handleUploadRecording(file)}
             backLink={
               <Link
