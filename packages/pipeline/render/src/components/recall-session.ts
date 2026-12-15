@@ -17,6 +17,7 @@ import {
 } from "@pipeline-errors"
 import { loadSecureItem, saveSecureItem } from "@storage/secure-storage"
 import { getEncounterAudio } from "@storage/audio-store"
+import type { CaptureSource } from "@storage/types"
 import { getPreferences, setPreferences } from "@storage/preferences"
 import {
   fetchSharedRecallSession,
@@ -104,6 +105,11 @@ export interface RecallTimeline {
   stoppedAt?: string
   /** Recorded length in seconds (pauses excluded). */
   durationSeconds?: number
+  /**
+   * An "online_call" has two channels, this computer's microphone then the
+   * call. Absent on recordings from before online calls, all of the room.
+   */
+  captureSource?: CaptureSource
   utteranceClicks: UtteranceClick[]
 }
 
@@ -457,6 +463,8 @@ export function buildRecallPayload(input: RecallPayloadInput) {
           started_at: timeline.startedAt,
           stopped_at: timeline.stoppedAt ?? null,
           duration_seconds: timeline.durationSeconds ?? null,
+          // "online_call": channel 1 is the interviewing computer's microphone, channel 2 the call.
+          capture_source: timeline.captureSource ?? null,
           utterance_clicks: timeline.utteranceClicks.map((click) => ({
             utterance: click.utterance,
             audio_offset_seconds: click.audioOffsetSeconds,

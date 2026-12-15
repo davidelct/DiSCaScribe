@@ -82,6 +82,11 @@ test("recallSessionFromArchive turns the export back into the app's session", ()
   assert.equal(session.recallArchivedAt, "2026-09-23T10:40:00.000Z")
 })
 
+test("an interview held over an online call is restored as one", () => {
+  const recording = { ...payload.recording, capture_source: "online_call" }
+  assert.equal(recallSessionFromArchive({ ...payload, recording })?.timeline?.captureSource, "online_call")
+})
+
 test("a session archived before any recording is not marked archived", () => {
   const session = recallSessionFromArchive({ ...payload, recording: null })
   assert.ok(session)

@@ -1,9 +1,13 @@
 import type { NextRequest } from "next/server"
 import { writeAuditEntry } from "@storage/audit-log"
 import { archiveRecallArtifacts, getArchivalConfig } from "@/lib/archival"
+import { discardStagedAudio, readStagedAudio } from "@/lib/blob-audio"
 import { requestSessionRole } from "@/lib/request-keys"
 
 export const runtime = "nodejs"
+// A staged recording is pulled from the Blob store and pushed to the archive
+// within this one request, as in the transcription upload route.
+export const maxDuration = 60
 
 // Recall recordings are short interviews, but leave generous headroom.
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024 // 100 MB
@@ -21,17 +25,21 @@ function jsonError(status: number, code: string, message: string) {
  * - encounter_id, created_at — locate the same container the consultation's
  *   audio/transcript/note were filed under
  * - file — the recall-interview recording (optional)
+ * - blob_url — the recording staged in the Blob store instead, which is how a
+ *   long one gets past the hosted request limit; discarded once answered
  * - session — the recall session JSON (hypotheses + cue ratings; optional)
  * When archiving is not configured the route is a graceful no-op
  * (`{ skipped: true }`) so the recall flow never breaks.
  */
 export async function POST(req: NextRequest) {
   let encounterId = ""
+  let stagedUrl = ""
   try {
     const formData = await req.formData()
     const encounterField = formData.get("encounter_id")
     const createdAt = typeof formData.get("created_at") === "string" ? String(formData.get("created_at")) : ""
     const file = formData.get("file")
+    const blobUrl = formData.get("blob_url")
     const sessionField = formData.get("session")
 
     if (typeof encounterField !== "string" || !encounterField) {
@@ -52,14 +60,15 @@ export async function POST(req: NextRequest) {
         return jsonError(400, "validation_error", "session must be valid JSON")
       }
     }
-    if (!(file instanceof Blob) && session === undefined) {
-      return jsonError(400, "validation_error", "Nothing to archive: provide file and/or session")
+    if (!(file instanceof Blob) && !blobUrl && session === undefined) {
+      return jsonError(400, "validation_error", "Nothing to archive: provide file or blob_url and/or session")
     }
 
     const role = await requestSessionRole(req)
     if (!role) {
       return jsonError(401, "invalid_session", "Session expired. Log in again.")
     }
+    if (typeof blobUrl === "string") stagedUrl = blobUrl
     const archival = getArchivalConfig(role)
     if (!archival.enabled) {
       return new Response(JSON.stringify({ skipped: true, reason: archival.reason }), {
@@ -67,18 +76,21 @@ export async function POST(req: NextRequest) {
       })
     }
 
+    const audio = stagedUrl
+      ? await readStagedAudio(stagedUrl)
+      : file instanceof Blob
+        ? {
+            buffer: Buffer.from(await file.arrayBuffer()),
+            contentType: file.type || "application/octet-stream",
+            filename: file instanceof File && file.name ? file.name : "recall_audio.mp3",
+          }
+        : undefined
+
     const result = await archiveRecallArtifacts({
       client: archival.client,
       encounterId,
       createdAt,
-      audio:
-        file instanceof Blob
-          ? {
-              buffer: Buffer.from(await file.arrayBuffer()),
-              contentType: file.type || "application/octet-stream",
-              filename: file instanceof File && file.name ? file.name : "recall_audio.mp3",
-            }
-          : undefined,
+      audio,
       session,
     })
 
@@ -107,5 +119,8 @@ export async function POST(req: NextRequest) {
       metadata: { artifact_kind: "stimulated_recall" },
     })
     return jsonError(502, "archive_error", error instanceof Error ? error.message : "Recall archive failed")
+  } finally {
+    // The browser still holds the recording and stages it afresh on a retry.
+    if (stagedUrl) await discardStagedAudio(stagedUrl)
   }
 }

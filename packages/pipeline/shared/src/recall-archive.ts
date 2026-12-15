@@ -25,6 +25,7 @@ interface RestoredBase {
     startedAt: string
     stoppedAt?: string
     durationSeconds?: number
+    captureSource?: "room" | "online_call"
     utteranceClicks: Array<{ utterance: number; audioOffsetSeconds: number; at: string }>
   }
   recallArchivedAt?: string
@@ -236,6 +237,9 @@ function restoreShared(payload: Json): RestoredBase {
         ...(text(recording.stopped_at) ? { stoppedAt: text(recording.stopped_at) } : {}),
         ...(numberOrNull(recording.duration_seconds) !== null
           ? { durationSeconds: numberOrNull(recording.duration_seconds)! }
+          : {}),
+        ...(recording.capture_source === "room" || recording.capture_source === "online_call"
+          ? { captureSource: recording.capture_source }
           : {}),
         utteranceClicks: list(recording.utterance_clicks)
           .filter((click) => Number.isInteger(click.utterance))

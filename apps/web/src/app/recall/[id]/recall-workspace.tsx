@@ -17,10 +17,22 @@ import { ErrorBoundary, useEncounters, useHttpsWarning } from "@ui"
 import { cn } from "@ui/lib/utils"
 import { StimulatedRecallView } from "@note-rendering"
 import { getPatient, isLinkedToPatient, loadByokApiKeys } from "@storage"
-import type { Encounter } from "@storage/types"
+import type { CaptureSource, Encounter } from "@storage/types"
 import { detectRecallExchanges } from "@/app/actions"
+import { appendAudioSource, compressForUpload, fetchUploadCapability, stageAudio } from "@/lib/transcription-upload"
 import { TopBar } from "../../top-bar"
 import { DuplicateConsultationButton } from "../../duplicate-consultation"
+
+/**
+ * The interview's recording takes the consultation recordings' path to the
+ * server: staged in the Blob store at full quality where there is one,
+ * otherwise squeezed into the request.
+ */
+async function attachRecording(form: FormData, recording: File, captureSource: CaptureSource | undefined): Promise<void> {
+  const capability = await fetchUploadCapability("")
+  const file = await compressForUpload(recording, capability, "recall", captureSource)
+  appendAudioSource(form, await stageAudio(file, capability, ""))
+}
 
 function RecallWorkspaceContent({ encounterId }: { encounterId: string }) {
   const { encounters, loaded: encountersLoaded, updateEncounter } = useEncounters()
@@ -123,7 +135,7 @@ function RecallWorkspaceContent({ encounterId }: { encounterId: string }) {
         {/* The two columns scroll on their own from lg up; narrower than
             that they stack and the page scrolls. */}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-3 lg:overflow-hidden">
-          <StimulatedRecallView encounter={encounter} detectExchanges={detectExchanges} />
+          <StimulatedRecallView encounter={encounter} detectExchanges={detectExchanges} attachRecording={attachRecording} />
         </div>
       </main>
     </div>

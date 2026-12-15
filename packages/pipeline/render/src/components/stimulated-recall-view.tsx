@@ -1,14 +1,17 @@
 "use client"
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { Encounter } from "@storage/types"
+import type { CaptureSource, Encounter } from "@storage/types"
+import { getPreferences, setPreferences } from "@storage"
 import { getEncounterAudio, saveEncounterAudio } from "@storage/audio-store"
-import { useAudioRecorder, compressAudioFileToMp3 } from "@audio"
+import { CallAudioError, requestCallAudio, useAudioRecorder } from "@audio"
+import { OnlineCallSwitch } from "@ui"
 import { Button } from "@ui/lib/ui/button"
 import { cn } from "@ui/lib/utils"
 import { RECALL_TEMPLATE, guessClinicianSpeaker } from "@pipeline-errors"
 import { Check, ChevronRight, Download, Loader2, Lock, Mic, Pause, Play, RotateCcw, Square } from "lucide-react"
 import { AudioPlayer } from "./audio-player"
+import { CallAudioNotice } from "./call-audio-notice"
 import { RecallTranscript } from "./recall-transcript"
 import { FinalDiagnosisCard, RecallEntryCard } from "./recall-entry"
 import {
@@ -43,7 +46,8 @@ import {
  * it and how likely it became, plus notes. The ratings are given on the
  * numeric scales or on the session's verbal anchors, chosen per session
  * until the first rating fixes it. The recall interview can be recorded
- * alongside, with every turn click timed against the recording. The
+ * alongside, in the room or over an online call, with every turn click
+ * timed against the recording. The
  * speaker labels come from the recall analysis made beside note generation
  * (which speaker is the clinician), or a guess until then.
  */
@@ -179,9 +183,14 @@ export interface StimulatedRecallViewProps {
    * or if it fails, a question-mark heuristic stands in.
    */
   detectExchanges?: (transcript: string) => Promise<void>
+  /**
+   * Compress the interview's recording and attach it to the archive request,
+   * by whichever path the server takes uploads.
+   */
+  attachRecording: (form: FormData, recording: File, captureSource: CaptureSource | undefined) => Promise<void>
 }
 
-export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedRecallViewProps) {
+export function StimulatedRecallView({ encounter, detectExchanges, attachRecording }: StimulatedRecallViewProps) {
   const turns = useMemo(() => toUtterances(encounter.transcript_text), [encounter.transcript_text])
   const analysis = encounter.recall_analysis
   const analysisFresh = Boolean(analysis && turns.length > 0 && analysis.turn_count === turns.length)
@@ -263,6 +272,10 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
   const turnRefs = useRef<Array<HTMLElement | null>>([])
   const entryRefs = useRef(new Map<string, HTMLElement>())
   const recallBlobRef = useRef<Blob | null>(null)
+  const [onlineCall, setOnlineCall] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const [shareError, setShareError] = useState("")
+  useEffect(() => setOnlineCall(Boolean(getPreferences().onlineCall)), [])
 
   // Recall-recording clock: recorded time only — accumulated ms up to the
   // last pause, plus the running stretch since the last start/resume.
@@ -477,13 +490,40 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
     }
   }, [encounter.created_at, encounter.id, sessionPayload])
 
+  const changeOnlineCall = (checked: boolean) => {
+    setOnlineCall(checked)
+    setShareError("")
+    void setPreferences({ onlineCall: checked })
+  }
+
   const startRecall = async () => {
+    setShareError("")
+    let callAudio: MediaStream | undefined
+    if (onlineCall) {
+      // First thing after the click: the browser only shows its sharing prompt from one.
+      setSharing(true)
+      try {
+        callAudio = await requestCallAudio()
+      } catch (error) {
+        setShareError(error instanceof CallAudioError ? error.message : "The call's audio could not be captured.")
+        return
+      } finally {
+        setSharing(false)
+      }
+    }
     recordingRef.current = true
     try {
-      await recorder.startRecording()
+      await recorder.startRecording(callAudio)
       // Fresh timeline per take: a re-record replaces the audio, so it
       // replaces the click timings too.
-      update((current) => ({ ...current, timeline: { startedAt: new Date().toISOString(), utteranceClicks: [] } }))
+      update((current) => ({
+        ...current,
+        timeline: {
+          startedAt: new Date().toISOString(),
+          captureSource: callAudio ? "online_call" : "room",
+          utteranceClicks: [],
+        },
+      }))
       recordedMsRef.current = 0
       runningSinceRef.current = performance.now()
       setRecallStatus("recording")
@@ -492,6 +532,9 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
       setRecallStatus("failed")
     }
   }
+
+  /** After the share ended or was the wrong one. Declining changes nothing. */
+  const shareCallAgain = () => void requestCallAudio().then(recorder.replaceCallAudio, () => undefined)
 
   const pauseRecall = () => {
     if (runningSinceRef.current !== null) {
@@ -520,14 +563,8 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
         formData.append("created_at", encounter.created_at)
         formData.append("session", JSON.stringify(sessionPayload()))
         if (audioBlob) {
-          let file = new File([audioBlob], "recall_audio.wav", { type: audioBlob.type || "audio/wav" })
-          try {
-            const compressed = await compressAudioFileToMp3(file)
-            file = new File([compressed.blob], "recall_audio.mp3", { type: "audio/mpeg" })
-          } catch {
-            // fall back to the raw WAV
-          }
-          formData.append("file", file, file.name)
+          const recording = new File([audioBlob], "recall_audio.wav", { type: audioBlob.type || "audio/wav" })
+          await attachRecording(formData, recording, sessionRef.current.timeline?.captureSource)
         }
         const res = await fetch("/api/archive/recall", { method: "POST", body: formData })
         if (!res.ok) throw new Error(`Recall archive failed (${res.status})`)
@@ -548,7 +585,7 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
         setRecallStatus("failed")
       }
     },
-    [encounter.created_at, encounter.id, sessionPayload, update],
+    [attachRecording, encounter.created_at, encounter.id, sessionPayload, update],
   )
 
   const stopRecall = async () => {
@@ -661,10 +698,19 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
                   </Button>
                 )}
                 {recallStatus !== "saving" && (
-                  <Button size="sm" onClick={() => void startRecall()} className="h-8 rounded-md px-3">
-                    <Mic className="mr-1.5 h-3.5 w-3.5" />
-                    <span className="text-xs">{hasRecallAudio ? "Re-record" : "Record recall"}</span>
-                  </Button>
+                  <>
+                    <OnlineCallSwitch checked={onlineCall} onChange={changeOnlineCall} disabled={sharing} className="mr-1" />
+                    <Button size="sm" onClick={() => void startRecall()} disabled={sharing} className="h-8 rounded-md px-3">
+                      <Mic className="mr-1.5 h-3.5 w-3.5" />
+                      <span className="text-xs">
+                        {onlineCall
+                          ? `Choose call & ${hasRecallAudio ? "re-record" : "record"}`
+                          : hasRecallAudio
+                            ? "Re-record"
+                            : "Record recall"}
+                      </span>
+                    </Button>
+                  </>
                 )}
               </>
             )}
@@ -674,6 +720,14 @@ export function StimulatedRecallView({ encounter, detectExchanges }: StimulatedR
             </Button>
           </div>
       </div>
+      {shareError && recallStatus !== "recording" && (
+        <p role="alert" className="shrink-0 px-1 text-right text-sm text-destructive">
+          {shareError}
+        </p>
+      )}
+      {recallStatus === "recording" && recorder.callAudioStatus && (
+        <CallAudioNotice status={recorder.callAudioStatus} onShareAgain={shareCallAgain} />
+      )}
       {promptOpen && (
         <section className={cn(CARD, "shrink-0 px-5 py-4", session.scale === "verbal" ? "max-w-[680px]" : "max-w-[600px]")}>
             {session.scale === "verbal" ? (
